@@ -921,6 +921,41 @@ definitions:
     required:
     - name
     type: object
+  roles.CreateRoleDto:
+    properties:
+      description:
+        maxLength: 1000
+        type: string
+      name:
+        maxLength: 255
+        minLength: 2
+        type: string
+    required:
+    - name
+    type: object
+  roles.RoleResponseDto:
+    properties:
+      created_at:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  roles.UpdateRoleDto:
+    properties:
+      description:
+        maxLength: 1000
+        type: string
+      name:
+        maxLength: 255
+        minLength: 2
+        type: string
+    type: object
   users.CreateUserDto:
     properties:
       avatar_url:
@@ -1913,7 +1948,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Creates a new form submission from a partner
+      description: Creates a new form submission from a partner. Answers are validated
+        against the form definition (known keys, required fields, value types, allowed
+        options).
       parameters:
       - description: Form UUID
         in: path
@@ -2611,6 +2648,222 @@ paths:
       summary: Accept a partner invitation
       tags:
       - partners
+  /api/partners/me:
+    get:
+      description: Returns the partner profile linked to the authenticated partner
+        user
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Partner retrieved successfully
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/partners.PartnerResponse'
+              type: object
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get my partner profile
+      tags:
+      - partners
+  /api/roles:
+    get:
+      description: Retrieves all roles. Requires admin or owner role.
+      parameters:
+      - description: Page (1-based, default 1)
+        in: query
+        minimum: 1
+        name: page
+        type: integer
+      - description: Limit (default 20, max 50)
+        in: query
+        maximum: 50
+        minimum: 1
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Roles retrieved successfully
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/roles.RoleResponseDto'
+                  type: array
+                meta:
+                  $ref: '#/definitions/utils.PaginationMeta'
+              type: object
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List all roles (paginated)
+      tags:
+      - roles
+    post:
+      consumes:
+      - application/json
+      description: Creates a new role. Requires admin or owner role.
+      parameters:
+      - description: Role payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/roles.CreateRoleDto'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Role created successfully
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/roles.RoleResponseDto'
+              type: object
+        "400":
+          description: Bad request or validation error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "409":
+          description: Role already exists
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Create a new role
+      tags:
+      - roles
+  /api/roles/{id}:
+    delete:
+      description: Permanently deletes a role by ID. Requires admin or owner role.
+      parameters:
+      - description: Role UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Role deleted successfully
+          schema:
+            $ref: '#/definitions/utils.SuccessResponse'
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Role not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete a role
+      tags:
+      - roles
+    get:
+      description: Retrieves a single role by its UUID. Requires admin or owner role.
+      parameters:
+      - description: Role UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Role retrieved successfully
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/roles.RoleResponseDto'
+              type: object
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Role not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get a role by ID
+      tags:
+      - roles
+    put:
+      consumes:
+      - application/json
+      description: Partial update of a role by ID. Requires admin or owner role.
+      parameters:
+      - description: Role UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Updated role payload (all fields optional)
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/roles.UpdateRoleDto'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Role updated successfully
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/roles.RoleResponseDto'
+              type: object
+        "400":
+          description: Bad request or validation error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Role not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "409":
+          description: Role already exists
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Update a role
+      tags:
+      - roles
   /api/sections/{sectionId}:
     delete:
       description: Permanently deletes a section

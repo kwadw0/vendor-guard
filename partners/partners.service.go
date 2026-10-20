@@ -16,6 +16,7 @@ var ErrAccessDenied = errors.New("access denied")
 type PartnerService interface {
 	CreatePartner(ctx context.Context, dto CreatePartnerDto, userID string) (PartnerResponse, error)
 	GetPartnerByID(ctx context.Context, id, userID string) (PartnerResponse, error)
+	GetMyPartner(ctx context.Context, userID string) (PartnerResponse, error)
 	GetAllPartners(ctx context.Context, userID string) ([]PartnerResponse, error)
 	UpdatePartner(ctx context.Context, dto UpdatePartnerDto, userID string) (PartnerResponse, error)
 	DeletePartner(ctx context.Context, id, userID string) error
@@ -101,6 +102,18 @@ func (s *partnerService) GetPartnerByID(
 	}
 
 	return PartnerResponse{}, ErrAccessDenied
+}
+
+func (s *partnerService) GetMyPartner(ctx context.Context, userID string) (PartnerResponse, error) {
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return PartnerResponse{}, err
+	}
+	partner, err := s.repo.GetPartnerByUserID(ctx, userUUID)
+	if err != nil {
+		return PartnerResponse{}, ErrAccessDenied
+	}
+	return mapPartnerToResponse(partner), nil
 }
 
 func (s *partnerService) GetAllPartners(

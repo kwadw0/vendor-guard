@@ -22,6 +22,7 @@ import (
 	appMiddleware "preuvio/middleware"
 	"preuvio/organizations"
 	"preuvio/partners"
+	"preuvio/roles"
 	"preuvio/users"
 )
 
@@ -118,9 +119,27 @@ func (app *application) mount() http.Handler {
 	assignmentService := form_assignments.NewService(repoQueries)
 	assignmentHandler := form_assignments.NewHandler(assignmentService, app.validator)
 
+	// Unified submission service - hoisted: reused by /api/partners/{id}/submissions + /api/forms + /api/submissions
+	formSubmissionService := form_submissions.NewService(repoQueries)
+	formSubmissionHandler := form_submissions.NewHandler(formSubmissionService, app.validator)
+
+	// Role routes (admin/owner only — enforced in service)
+	roleService := roles.NewService(repoQueries)
+	roleHandler := roles.NewHandler(roleService, app.validator)
+
+	r.Route("/api/roles", func(r chi.Router) {
+		r.Use(authMiddleware)
+		r.Post("/", roleHandler.CreateRole)
+		r.Get("/", roleHandler.ListRoles)
+		r.Get("/{id}", roleHandler.GetRoleByID)
+		r.Put("/{id}", roleHandler.UpdateRole)
+		r.Delete("/{id}", roleHandler.DeleteRole)
+	})
+
 	r.Route("/api/partners", func(r chi.Router) {
 		r.With(authMiddleware).Post("/", partnerHandler.CreatePartner)
 		r.With(authMiddleware).Get("/", partnerHandler.GetAllPartners)
+		r.With(authMiddleware).Get("/me", partnerHandler.GetMyPartner)
 		r.With(authMiddleware).Get("/{id}", partnerHandler.GetPartnerByID)
 		r.With(authMiddleware).Put("/{id}", partnerHandler.UpdatePartner)
 		r.With(authMiddleware).Delete("/{id}", partnerHandler.DeletePartner)
@@ -131,6 +150,8 @@ func (app *application) mount() http.Handler {
 
 		// Partner assignments (org view for the vendor profile page)
 		r.With(authMiddleware).Get("/{id}/assignments", assignmentHandler.GetAssignmentsByPartner)
+		// Partner submissions (org view + partner own view — enforced in service)
+		r.With(authMiddleware).Get("/{partnerId}/submissions", formSubmissionHandler.GetSubmissionsByPartnerID)
 	})
 
 	// Public partner invitation acceptance
@@ -173,10 +194,6 @@ func (app *application) mount() http.Handler {
 	// Unified field service - single implementation for both form and template fields (same table)
 	formFieldService := form_fields.NewService(repoQueries)
 	formFieldHandler := form_fields.NewHandler(formFieldService, app.validator)
-
-	// Unified submission service - single instance reused for form and review routes
-	formSubmissionService := form_submissions.NewService(repoQueries)
-	formSubmissionHandler := form_submissions.NewHandler(formSubmissionService, app.validator)
 
 	r.Route("/api/forms", func(r chi.Router) {
 		r.Use(authMiddleware)

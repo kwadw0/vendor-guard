@@ -14,6 +14,7 @@ import (
 type PartnerHandler interface {
 	CreatePartner(w http.ResponseWriter, r *http.Request)
 	GetPartnerByID(w http.ResponseWriter, r *http.Request)
+	GetMyPartner(w http.ResponseWriter, r *http.Request)
 	GetAllPartners(w http.ResponseWriter, r *http.Request)
 	UpdatePartner(w http.ResponseWriter, r *http.Request)
 	DeletePartner(w http.ResponseWriter, r *http.Request)
@@ -90,6 +91,30 @@ func (h *partnerHandler) GetPartnerByID(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		utils.ErrorJSON(w, http.StatusNotFound, err, "PARTNER_NOT_FOUND")
+		return
+	}
+	utils.WriteJSON(w, http.StatusOK, "Partner retrieved successfully", partner)
+}
+
+// GetMyPartner godoc
+//
+//	@Summary		Get my partner profile
+//	@Description	Returns the partner profile linked to the authenticated partner user
+//	@Tags			partners
+//	@Produce		json
+//	@Success		200	{object}	utils.SuccessResponse{data=partners.PartnerResponse}	"Partner retrieved successfully"
+//	@Failure		403	{object}	utils.ErrorResponse							"Access denied"
+//	@Security		BearerAuth
+//	@Router			/api/partners/me [get]
+func (h *partnerHandler) GetMyPartner(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r)
+	partner, err := h.service.GetMyPartner(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, ErrAccessDenied) {
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+			return
+		}
+		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Partner retrieved successfully", partner)

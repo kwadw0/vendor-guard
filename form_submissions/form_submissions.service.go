@@ -83,6 +83,17 @@ func (s *formSubmissionService) CreateSubmission(ctx context.Context, formID str
 		return FormSubmissionResponse{}, ErrAlreadySubmitted
 	}
 
+	// Content validation: answers must match the form definition
+	// (known keys, required present, values shaped per field type,
+	// select-family values within configured options).
+	fields, err := s.repo.GetFormFieldsByFormID(ctx, pgtype.UUID{Bytes: formUUID, Valid: true})
+	if err != nil {
+		return FormSubmissionResponse{}, err
+	}
+	if verrs := validateResponses(fields, dto.Responses); len(verrs) > 0 {
+		return FormSubmissionResponse{}, verrs
+	}
+
 	responsesJSON, err := json.Marshal(dto.Responses)
 	if err != nil {
 		return FormSubmissionResponse{}, err
@@ -224,9 +235,21 @@ func (s *formSubmissionService) GetSubmissionsByPartnerID(ctx context.Context, p
 		return nil, err
 	}
 
-	partner, err := s.repo.GetPartnerByUserID(ctx, userUUID)
-	if err != nil || partner.ID != partnerUUID {
-		return nil, ErrAccessDenied
+	// Org members may read submissions of partners in their own org
+	// (vendor profile page); partner users may read only their own.
+	if org, orgErr := s.repo.GetOrganizationByUserID(ctx, userUUID); orgErr == nil {
+		partner, err := s.repo.GetPartnerById(ctx, partnerUUID)
+		if err != nil {
+			return nil, ErrAccessDenied
+		}
+		if partner.OrganizationID != org.ID {
+			return nil, ErrAccessDenied
+		}
+	} else {
+		partner, err := s.repo.GetPartnerByUserID(ctx, userUUID)
+		if err != nil || partner.ID != partnerUUID {
+			return nil, ErrAccessDenied
+		}
 	}
 
 	submissions, err := s.repo.GetFormSubmissionsByPartnerID(ctx, partnerUUID)

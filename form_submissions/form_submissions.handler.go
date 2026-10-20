@@ -38,7 +38,7 @@ func NewHandler(service FormSubmissionService, v *validator.Validate) FormSubmis
 // CreateSubmission godoc
 //
 //	@Summary		Submit a form response
-//	@Description	Creates a new form submission from a partner
+//	@Description	Creates a new form submission from a partner. Answers are validated against the form definition (known keys, required fields, value types, allowed options).
 //	@Tags			form-submissions
 //	@Accept			json
 //	@Produce		json
@@ -66,7 +66,10 @@ func (h *formSubmissionHandler) CreateSubmission(w http.ResponseWriter, r *http.
 	}
 	submission, err := h.service.CreateSubmission(r.Context(), formID, dto, userID)
 	if err != nil {
+		var verrs FieldValidationErrors
 		switch {
+		case errors.As(err, &verrs):
+			utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
 		case errors.Is(err, ErrAccessDenied):
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
 		case errors.Is(err, ErrAssignmentRequired):
