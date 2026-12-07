@@ -2642,7 +2642,7 @@ const docTemplate = `{
         },
         "/api/roles": {
             "get": {
-                "description": "Retrieves all roles. Requires admin or owner role.",
+                "description": "Retrieves all roles. Requires organization membership (used by the invite flow).",
                 "produces": [
                     "application/json"
                 ],
@@ -2775,7 +2775,7 @@ const docTemplate = `{
         },
         "/api/roles/{id}": {
             "get": {
-                "description": "Retrieves a single role by its UUID. Requires admin or owner role.",
+                "description": "Retrieves a single role by its UUID. Requires organization membership.",
                 "produces": [
                     "application/json"
                 ],

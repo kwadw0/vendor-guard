@@ -123,7 +123,7 @@ func (app *application) mount() http.Handler {
 	formSubmissionService := form_submissions.NewService(repoQueries)
 	formSubmissionHandler := form_submissions.NewHandler(formSubmissionService, app.validator)
 
-	// Role routes (admin/owner only — enforced in service)
+	// Role routes (writes admin/owner-only, reads need org membership — enforced in service)
 	roleService := roles.NewService(repoQueries)
 	roleHandler := roles.NewHandler(roleService, app.validator)
 

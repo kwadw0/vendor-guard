@@ -23,6 +23,7 @@ var (
 	ErrInvitationAlreadyUsed = errors.New("invitation already accepted")
 	ErrPartnerMismatch       = errors.New("partner does not belong to your organization")
 	ErrPartnerUserExists     = errors.New("a user with this email already belongs to an organization")
+	ErrRoleNotAssignable     = errors.New("owner and admin roles cannot be assigned to partner users")
 )
 
 type InviteService interface {
@@ -67,6 +68,15 @@ func (s *inviteService) InviteUser(ctx context.Context, partnerID, invitedByUser
 	roleUUID, err := uuid.Parse(dto.RoleID)
 	if err != nil {
 		return InvitationResponse{}, err
+	}
+
+	// Partner users are external: never hand them an org-management role.
+	role, err := s.repo.GetRoleByID(ctx, roleUUID)
+	if err != nil {
+		return InvitationResponse{}, errors.New("unknown role")
+	}
+	if role.Name == "owner" || role.Name == "admin" {
+		return InvitationResponse{}, ErrRoleNotAssignable
 	}
 
 	// Verify the inviter belongs to the partner's organization

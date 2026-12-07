@@ -61,11 +61,14 @@ func (h *inviteHandler) InvitePartnerUser(w http.ResponseWriter, r *http.Request
 
 	invitation, err := h.service.InviteUser(r.Context(), partnerID, userID, dto)
 	if err != nil {
-		if errors.Is(err, ErrPartnerMismatch) {
+		switch {
+		case errors.Is(err, ErrPartnerMismatch):
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
-			return
+		case errors.Is(err, ErrRoleNotAssignable):
+			utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 

@@ -2675,7 +2675,8 @@ paths:
       - partners
   /api/roles:
     get:
-      description: Retrieves all roles. Requires admin or owner role.
+      description: Retrieves all roles. Requires organization membership (used by
+        the invite flow).
       parameters:
       - description: Page (1-based, default 1)
         in: query
@@ -2783,7 +2784,7 @@ paths:
       tags:
       - roles
     get:
-      description: Retrieves a single role by its UUID. Requires admin or owner role.
+      description: Retrieves a single role by its UUID. Requires organization membership.
       parameters:
       - description: Role UUID
         in: path

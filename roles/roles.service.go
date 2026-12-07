@@ -16,6 +16,7 @@ var (
 	ErrRoleNotFound = errors.New("role not found")
 	ErrRoleExists   = errors.New("role with this name already exists")
 	ErrForbidden    = errors.New("access denied: requires admin or owner role")
+	ErrNotOrgMember = errors.New("access denied: requires organization membership")
 )
 
 type RoleService interface {
@@ -53,6 +54,20 @@ func (s *roleService) requireAdmin(ctx context.Context, userID string) error {
 	return nil
 }
 
+// requireOrgMember gates read-only role lookups. The invite flow needs to
+// resolve role UUIDs to names, but only for org members — the same check the
+// invite service makes. Mutations stay owner/admin-only.
+func (s *roleService) requireOrgMember(ctx context.Context, userID string) error {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return ErrNotOrgMember
+	}
+	if _, err := s.queries.GetOrganizationByUserID(ctx, uid); err != nil {
+		return ErrNotOrgMember
+	}
+	return nil
+}
+
 func (s *roleService) CreateRole(ctx context.Context, dto CreateRoleDto, userID string) (RoleResponseDto, error) {
 	if err := s.requireAdmin(ctx, userID); err != nil {
 		return RoleResponseDto{}, err
@@ -74,7 +89,7 @@ func (s *roleService) CreateRole(ctx context.Context, dto CreateRoleDto, userID 
 }
 
 func (s *roleService) ListRoles(ctx context.Context, userID string) ([]RoleResponseDto, error) {
-	if err := s.requireAdmin(ctx, userID); err != nil {
+	if err := s.requireOrgMember(ctx, userID); err != nil {
 		return nil, err
 	}
 	roles, err := s.queries.ListRoles(ctx)
@@ -89,7 +104,7 @@ func (s *roleService) ListRoles(ctx context.Context, userID string) ([]RoleRespo
 }
 
 func (s *roleService) GetRoleByID(ctx context.Context, id string, userID string) (RoleResponseDto, error) {
-	if err := s.requireAdmin(ctx, userID); err != nil {
+	if err := s.requireOrgMember(ctx, userID); err != nil {
 		return RoleResponseDto{}, err
 	}
 	rid, err := uuid.Parse(id)

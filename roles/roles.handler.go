@@ -71,7 +71,7 @@ func (h *roleHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 // ListRoles godoc
 //
 //	@Summary		List all roles (paginated)
-//	@Description	Retrieves all roles. Requires admin or owner role.
+//	@Description	Retrieves all roles. Requires organization membership (used by the invite flow).
 //	@Tags			roles
 //	@Produce		json
 //	@Param			page	query		int	false	"Page (1-based, default 1)"	Minimum(1)
@@ -84,11 +84,12 @@ func (h *roleHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r)
 	roles, err := h.service.ListRoles(r.Context(), userID)
 	if err != nil {
-		if errors.Is(err, ErrForbidden) {
+		switch {
+		case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotOrgMember):
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
-			return
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	page, limit, _ := utils.ParsePagination(r.URL.Query(), utils.DefaultLimit, utils.MaxLimit)
@@ -99,7 +100,7 @@ func (h *roleHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
 // GetRoleByID godoc
 //
 //	@Summary		Get a role by ID
-//	@Description	Retrieves a single role by its UUID. Requires admin or owner role.
+//	@Description	Retrieves a single role by its UUID. Requires organization membership.
 //	@Tags			roles
 //	@Produce		json
 //	@Param			id	path		string								true	"Role UUID"
@@ -114,7 +115,7 @@ func (h *roleHandler) GetRoleByID(w http.ResponseWriter, r *http.Request) {
 	role, err := h.service.GetRoleByID(r.Context(), id, userID)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrForbidden):
+		case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotOrgMember):
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
 		case errors.Is(err, ErrRoleNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "ROLE_NOT_FOUND")
