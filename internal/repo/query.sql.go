@@ -69,8 +69,8 @@ SELECT
   'draft',
   false
 FROM form_templates ft
-WHERE ft.id = $2
-RETURNING id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit
+WHERE ft.id = $2 AND ft.deleted_at IS NULL
+RETURNING id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit, deleted_at
 `
 
 type CloneTemplateToFormParams struct {
@@ -92,6 +92,7 @@ func (q *Queries) CloneTemplateToForm(ctx context.Context, arg CloneTemplateToFo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.AllowResubmit,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -169,7 +170,7 @@ INSERT INTO forms (
   $4,
   $5,
   $6
-) RETURNING id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit
+) RETURNING id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit, deleted_at
 `
 
 type CreateFormParams struct {
@@ -204,6 +205,7 @@ func (q *Queries) CreateForm(ctx context.Context, arg CreateFormParams) (Form, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.AllowResubmit,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -355,7 +357,7 @@ INSERT INTO form_submissions (
   $4,
   $5,
   $6
-) RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at
+) RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at
 `
 
 type CreateFormSubmissionParams struct {
@@ -392,6 +394,7 @@ func (q *Queries) CreateFormSubmission(ctx context.Context, arg CreateFormSubmis
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -408,7 +411,7 @@ INSERT INTO form_templates (
   $2,
   $3,
   $4
-) RETURNING id, title, description, category, is_active, created_at, updated_at, organization_id
+) RETURNING id, title, description, category, is_active, created_at, updated_at, organization_id, deleted_at
 `
 
 type CreateFormTemplateParams struct {
@@ -438,6 +441,7 @@ func (q *Queries) CreateFormTemplate(ctx context.Context, arg CreateFormTemplate
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.OrganizationID,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -593,7 +597,7 @@ INSERT INTO partners (
   $2,
   $3,
   $4
-) RETURNING id, organization_id, name, email, phone, status, created_at, updated_at
+) RETURNING id, organization_id, name, email, phone, status, created_at, updated_at, deleted_at
 `
 
 type CreatePartnersParams struct {
@@ -620,6 +624,7 @@ func (q *Queries) CreatePartners(ctx context.Context, arg CreatePartnersParams) 
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -752,6 +757,20 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 	return i, err
 }
 
+const deactivatePartnerUsers = `-- name: DeactivatePartnerUsers :exec
+UPDATE users SET
+  is_active = false,
+  refresh_token = NULL,
+  refresh_token_expires_at = NULL
+WHERE partner_id = $1::uuid
+  AND organization_id IS NULL
+`
+
+func (q *Queries) DeactivatePartnerUsers(ctx context.Context, partnerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deactivatePartnerUsers, partnerID)
+	return err
+}
+
 const deleteEmailVerificationByToken = `-- name: DeleteEmailVerificationByToken :exec
 DELETE FROM email_verification_tokens WHERE token = $1
 `
@@ -771,7 +790,8 @@ func (q *Queries) DeleteEmailVerificationByUserID(ctx context.Context, userID uu
 }
 
 const deleteForm = `-- name: DeleteForm :exec
-DELETE FROM forms WHERE id = $1
+UPDATE forms SET deleted_at = now()
+WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) DeleteForm(ctx context.Context, id uuid.UUID) error {
@@ -798,11 +818,19 @@ func (q *Queries) DeleteFormSection(ctx context.Context, id uuid.UUID) error {
 }
 
 const deleteFormTemplate = `-- name: DeleteFormTemplate :exec
-DELETE FROM form_templates WHERE id = $1
+UPDATE form_templates SET deleted_at = now()
+WHERE id = $1
+  AND deleted_at IS NULL
+  AND organization_id = $2
 `
 
-func (q *Queries) DeleteFormTemplate(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteFormTemplate, id)
+type DeleteFormTemplateParams struct {
+	ID             uuid.UUID   `json:"id"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
+}
+
+func (q *Queries) DeleteFormTemplate(ctx context.Context, arg DeleteFormTemplateParams) error {
+	_, err := q.db.Exec(ctx, deleteFormTemplate, arg.ID, arg.OrganizationID)
 	return err
 }
 
@@ -831,8 +859,8 @@ func (q *Queries) DeleteOrganizationMember(ctx context.Context, arg DeleteOrgani
 }
 
 const deletePartner = `-- name: DeletePartner :exec
-DELETE FROM partners 
-WHERE id = $1
+UPDATE partners SET deleted_at = now()
+WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) DeletePartner(ctx context.Context, id uuid.UUID) error {
@@ -850,11 +878,19 @@ func (q *Queries) DeletePasswordResetByToken(ctx context.Context, token string) 
 }
 
 const deleteRole = `-- name: DeleteRole :one
-DELETE FROM roles WHERE id = $1 RETURNING id, name, description, created_at, updated_at, organization_id
+DELETE FROM roles
+WHERE id = $1
+  AND organization_id = $2
+RETURNING id, name, description, created_at, updated_at, organization_id
 `
 
-func (q *Queries) DeleteRole(ctx context.Context, id uuid.UUID) (Role, error) {
-	row := q.db.QueryRow(ctx, deleteRole, id)
+type DeleteRoleParams struct {
+	ID             uuid.UUID   `json:"id"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
+}
+
+func (q *Queries) DeleteRole(ctx context.Context, arg DeleteRoleParams) (Role, error) {
+	row := q.db.QueryRow(ctx, deleteRole, arg.ID, arg.OrganizationID)
 	var i Role
 	err := row.Scan(
 		&i.ID,
@@ -877,6 +913,16 @@ func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const expirePendingPartnerInvitations = `-- name: ExpirePendingPartnerInvitations :exec
+UPDATE partner_invitations SET status = 'cancelled'
+WHERE partner_id = $1 AND status = 'pending'
+`
+
+func (q *Queries) ExpirePendingPartnerInvitations(ctx context.Context, partnerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, expirePendingPartnerInvitations, partnerID)
+	return err
+}
+
 const expireSupersededPartnerInvitations = `-- name: ExpireSupersededPartnerInvitations :exec
 UPDATE partner_invitations SET status = 'expired'
 WHERE partner_id = $1 AND email = $2 AND status = 'pending' AND id != $3
@@ -894,8 +940,9 @@ func (q *Queries) ExpireSupersededPartnerInvitations(ctx context.Context, arg Ex
 }
 
 const getAllFormTemplates = `-- name: GetAllFormTemplates :many
-SELECT id, title, description, category, is_active, created_at, updated_at, organization_id FROM form_templates
+SELECT id, title, description, category, is_active, created_at, updated_at, organization_id, deleted_at FROM form_templates
 WHERE is_active = true
+  AND deleted_at IS NULL
   AND (organization_id IS NULL OR organization_id = $1::uuid)
 ORDER BY (organization_id IS NOT NULL), created_at DESC
 `
@@ -919,6 +966,7 @@ func (q *Queries) GetAllFormTemplates(ctx context.Context, organizationID pgtype
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.OrganizationID,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -953,40 +1001,6 @@ func (q *Queries) GetAllOrganizations(ctx context.Context) ([]Organization, erro
 			&i.PrimaryCustomerType,
 			&i.OwnerRole,
 			&i.IsActive,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getAllPartners = `-- name: GetAllPartners :many
-SELECT id, organization_id, name, email, phone, status, created_at, updated_at FROM partners
-ORDER BY created_at DESC
-`
-
-func (q *Queries) GetAllPartners(ctx context.Context) ([]Partner, error) {
-	rows, err := q.db.Query(ctx, getAllPartners)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Partner
-	for rows.Next() {
-		var i Partner
-		if err := rows.Scan(
-			&i.ID,
-			&i.OrganizationID,
-			&i.Name,
-			&i.Email,
-			&i.Phone,
-			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1145,7 +1159,7 @@ func (q *Queries) GetEmailVerificationByToken(ctx context.Context, token string)
 }
 
 const getFormByID = `-- name: GetFormByID :one
-SELECT id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit FROM forms WHERE id = $1
+SELECT id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit, deleted_at FROM forms WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) GetFormByID(ctx context.Context, id uuid.UUID) (Form, error) {
@@ -1161,6 +1175,31 @@ func (q *Queries) GetFormByID(ctx context.Context, id uuid.UUID) (Form, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.AllowResubmit,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getFormByIDIncludingDeleted = `-- name: GetFormByIDIncludingDeleted :one
+SELECT id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit, deleted_at FROM forms WHERE id = $1
+`
+
+// History/authorization lookups only: archived forms keep their submissions
+// readable by the owning org.
+func (q *Queries) GetFormByIDIncludingDeleted(ctx context.Context, id uuid.UUID) (Form, error) {
+	row := q.db.QueryRow(ctx, getFormByIDIncludingDeleted, id)
+	var i Form
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.TemplateID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AllowResubmit,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -1332,7 +1371,7 @@ func (q *Queries) GetFormSectionsByFormID(ctx context.Context, formID pgtype.UUI
 }
 
 const getFormSubmissionByID = `-- name: GetFormSubmissionByID :one
-SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at FROM form_submissions WHERE id = $1
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at FROM form_submissions WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (FormSubmission, error) {
@@ -1350,13 +1389,14 @@ func (q *Queries) GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (Form
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const getFormSubmissionsByFormID = `-- name: GetFormSubmissionsByFormID :many
-SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at FROM form_submissions
-WHERE form_id = $1
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at FROM form_submissions
+WHERE form_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC
 `
 
@@ -1381,6 +1421,7 @@ func (q *Queries) GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UU
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1393,8 +1434,8 @@ func (q *Queries) GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UU
 }
 
 const getFormSubmissionsByPartnerID = `-- name: GetFormSubmissionsByPartnerID :many
-SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at FROM form_submissions
-WHERE partner_id = $1
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at FROM form_submissions
+WHERE partner_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC
 `
 
@@ -1419,6 +1460,7 @@ func (q *Queries) GetFormSubmissionsByPartnerID(ctx context.Context, partnerID u
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1431,11 +1473,19 @@ func (q *Queries) GetFormSubmissionsByPartnerID(ctx context.Context, partnerID u
 }
 
 const getFormTemplateByID = `-- name: GetFormTemplateByID :one
-SELECT id, title, description, category, is_active, created_at, updated_at, organization_id FROM form_templates WHERE id = $1
+SELECT id, title, description, category, is_active, created_at, updated_at, organization_id, deleted_at FROM form_templates
+WHERE id = $1
+  AND deleted_at IS NULL
+  AND (organization_id IS NULL OR organization_id = $2::uuid)
 `
 
-func (q *Queries) GetFormTemplateByID(ctx context.Context, id uuid.UUID) (FormTemplate, error) {
-	row := q.db.QueryRow(ctx, getFormTemplateByID, id)
+type GetFormTemplateByIDParams struct {
+	ID             uuid.UUID   `json:"id"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
+}
+
+func (q *Queries) GetFormTemplateByID(ctx context.Context, arg GetFormTemplateByIDParams) (FormTemplate, error) {
+	row := q.db.QueryRow(ctx, getFormTemplateByID, arg.ID, arg.OrganizationID)
 	var i FormTemplate
 	err := row.Scan(
 		&i.ID,
@@ -1446,13 +1496,14 @@ func (q *Queries) GetFormTemplateByID(ctx context.Context, id uuid.UUID) (FormTe
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.OrganizationID,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const getFormsByOrg = `-- name: GetFormsByOrg :many
-SELECT id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit FROM forms
-WHERE organization_id = $1
+SELECT id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit, deleted_at FROM forms
+WHERE organization_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC
 `
 
@@ -1475,6 +1526,7 @@ func (q *Queries) GetFormsByOrg(ctx context.Context, organizationID uuid.UUID) (
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.AllowResubmit,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1625,8 +1677,31 @@ func (q *Queries) GetOrganizationMembershipByUserID(ctx context.Context, userID 
 	return i, err
 }
 
+const getPartnerByIDIncludingDeleted = `-- name: GetPartnerByIDIncludingDeleted :one
+SELECT id, organization_id, name, email, phone, status, created_at, updated_at, deleted_at FROM partners WHERE id = $1
+`
+
+// History/authorization lookups only: an archived vendor's submissions stay
+// readable by the owning org.
+func (q *Queries) GetPartnerByIDIncludingDeleted(ctx context.Context, id uuid.UUID) (Partner, error) {
+	row := q.db.QueryRow(ctx, getPartnerByIDIncludingDeleted, id)
+	var i Partner
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Name,
+		&i.Email,
+		&i.Phone,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getPartnerById = `-- name: GetPartnerById :one
-SELECT id, organization_id, name, email, phone, status, created_at, updated_at FROM partners WHERE id = $1
+SELECT id, organization_id, name, email, phone, status, created_at, updated_at, deleted_at FROM partners WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) GetPartnerById(ctx context.Context, id uuid.UUID) (Partner, error) {
@@ -1641,14 +1716,15 @@ func (q *Queries) GetPartnerById(ctx context.Context, id uuid.UUID) (Partner, er
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const getPartnerByUserID = `-- name: GetPartnerByUserID :one
-SELECT p.id, p.organization_id, p.name, p.email, p.phone, p.status, p.created_at, p.updated_at FROM partners p
+SELECT p.id, p.organization_id, p.name, p.email, p.phone, p.status, p.created_at, p.updated_at, p.deleted_at FROM partners p
 INNER JOIN users u ON u.partner_id = p.id
-WHERE u.id = $1::uuid
+WHERE u.id = $1::uuid AND p.deleted_at IS NULL
 `
 
 func (q *Queries) GetPartnerByUserID(ctx context.Context, dollar_1 uuid.UUID) (Partner, error) {
@@ -1663,6 +1739,7 @@ func (q *Queries) GetPartnerByUserID(ctx context.Context, dollar_1 uuid.UUID) (P
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -1725,8 +1802,8 @@ func (q *Queries) GetPartnerInvitationsByPartner(ctx context.Context, partnerID 
 }
 
 const getPartnersByOrg = `-- name: GetPartnersByOrg :many
-SELECT id, organization_id, name, email, phone, status, created_at, updated_at FROM partners
-WHERE organization_id = $1
+SELECT id, organization_id, name, email, phone, status, created_at, updated_at, deleted_at FROM partners
+WHERE organization_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC
 `
 
@@ -1748,6 +1825,7 @@ func (q *Queries) GetPartnersByOrg(ctx context.Context, organizationID uuid.UUID
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1778,11 +1856,19 @@ func (q *Queries) GetPasswordResetByToken(ctx context.Context, token string) (Pa
 }
 
 const getRoleByID = `-- name: GetRoleByID :one
-SELECT id, name, description, created_at, updated_at, organization_id FROM roles WHERE id = $1
+SELECT id, name, description, created_at, updated_at, organization_id FROM roles
+WHERE id = $1
+  AND (organization_id IS NULL OR organization_id = $2::uuid)
 `
 
-func (q *Queries) GetRoleByID(ctx context.Context, id uuid.UUID) (Role, error) {
-	row := q.db.QueryRow(ctx, getRoleByID, id)
+type GetRoleByIDParams struct {
+	ID             uuid.UUID `json:"id"`
+	OrganizationID uuid.UUID `json:"organization_id"`
+}
+
+// Platform roles plus the caller's org roles only.
+func (q *Queries) GetRoleByID(ctx context.Context, arg GetRoleByIDParams) (Role, error) {
+	row := q.db.QueryRow(ctx, getRoleByID, arg.ID, arg.OrganizationID)
 	var i Role
 	err := row.Scan(
 		&i.ID,
@@ -1840,7 +1926,7 @@ func (q *Queries) GetRoleByNameAndOrg(ctx context.Context, arg GetRoleByNameAndO
 }
 
 const getSubmissionEnrichedByID = `-- name: GetSubmissionEnrichedByID :one
-SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at,
+SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at, fs.deleted_at,
        f.title AS form_title,
        f.status AS form_status,
        p.name AS partner_name,
@@ -1848,7 +1934,7 @@ SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.response
 FROM form_submissions fs
 JOIN forms f ON f.id = fs.form_id
 JOIN partners p ON p.id = fs.partner_id
-WHERE fs.id = $1
+WHERE fs.id = $1 AND fs.deleted_at IS NULL
 `
 
 type GetSubmissionEnrichedByIDRow struct {
@@ -1863,6 +1949,7 @@ type GetSubmissionEnrichedByIDRow struct {
 	ReviewedBy   pgtype.UUID        `json:"reviewed_by"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt    pgtype.Timestamptz `json:"deleted_at"`
 	FormTitle    string             `json:"form_title"`
 	FormStatus   string             `json:"form_status"`
 	PartnerName  string             `json:"partner_name"`
@@ -1884,6 +1971,7 @@ func (q *Queries) GetSubmissionEnrichedByID(ctx context.Context, id uuid.UUID) (
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 		&i.FormTitle,
 		&i.FormStatus,
 		&i.PartnerName,
@@ -2159,7 +2247,7 @@ func (q *Queries) ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]
 }
 
 const listSubmissionsEnriched = `-- name: ListSubmissionsEnriched :many
-SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at,
+SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at, fs.deleted_at,
        f.title  AS form_title,
        f.status AS form_status,
        p.name   AS partner_name,
@@ -2169,6 +2257,7 @@ FROM form_submissions fs
 JOIN forms f ON f.id = fs.form_id
 JOIN partners p ON p.id = fs.partner_id
 WHERE f.organization_id = $1
+  AND fs.deleted_at IS NULL
   AND ($2::uuid IS NULL OR fs.form_id = $2::uuid)
   AND ($3::text IS NULL OR fs.status = $3::text)
   AND ($4::uuid IS NULL OR fs.partner_id = $4::uuid)
@@ -2210,6 +2299,7 @@ type ListSubmissionsEnrichedRow struct {
 	ReviewedBy   pgtype.UUID        `json:"reviewed_by"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt    pgtype.Timestamptz `json:"deleted_at"`
 	FormTitle    string             `json:"form_title"`
 	FormStatus   string             `json:"form_status"`
 	PartnerName  string             `json:"partner_name"`
@@ -2250,6 +2340,7 @@ func (q *Queries) ListSubmissionsEnriched(ctx context.Context, arg ListSubmissio
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
 			&i.FormTitle,
 			&i.FormStatus,
 			&i.PartnerName,
@@ -2334,8 +2425,8 @@ UPDATE form_submissions SET
   status = $2,
   reviewed_by = $3,
   reviewed_at = now()
-WHERE id = $1
-RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at
 `
 
 type ReviewFormSubmissionParams struct {
@@ -2359,8 +2450,29 @@ func (q *Queries) ReviewFormSubmission(ctx context.Context, arg ReviewFormSubmis
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const revokeAssignmentsByForm = `-- name: RevokeAssignmentsByForm :exec
+UPDATE form_assignments SET status = 'revoked'
+WHERE form_id = $1 AND status != 'revoked'
+`
+
+func (q *Queries) RevokeAssignmentsByForm(ctx context.Context, formID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, revokeAssignmentsByForm, formID)
+	return err
+}
+
+const revokeAssignmentsByPartner = `-- name: RevokeAssignmentsByPartner :exec
+UPDATE form_assignments SET status = 'revoked'
+WHERE partner_id = $1 AND status != 'revoked'
+`
+
+func (q *Queries) RevokeAssignmentsByPartner(ctx context.Context, partnerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, revokeAssignmentsByPartner, partnerID)
+	return err
 }
 
 const revokeRefreshToken = `-- name: RevokeRefreshToken :exec
@@ -2441,8 +2553,8 @@ UPDATE forms SET
   description = $3,
   status = $4,
   allow_resubmit = $5
-WHERE id = $1
-RETURNING id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, organization_id, template_id, title, description, status, created_at, updated_at, allow_resubmit, deleted_at
 `
 
 type UpdateFormParams struct {
@@ -2472,6 +2584,7 @@ func (q *Queries) UpdateForm(ctx context.Context, arg UpdateFormParams) (Form, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.AllowResubmit,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -2576,8 +2689,8 @@ const updateFormSubmission = `-- name: UpdateFormSubmission :one
 UPDATE form_submissions SET
   status = $2,
   responses = $3
-WHERE id = $1
-RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at
 `
 
 type UpdateFormSubmissionParams struct {
@@ -2601,6 +2714,7 @@ func (q *Queries) UpdateFormSubmission(ctx context.Context, arg UpdateFormSubmis
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -2612,15 +2726,18 @@ UPDATE form_templates SET
   category = $4,
   is_active = $5
 WHERE id = $1
-RETURNING id, title, description, category, is_active, created_at, updated_at, organization_id
+  AND deleted_at IS NULL
+  AND organization_id = $6::uuid
+RETURNING id, title, description, category, is_active, created_at, updated_at, organization_id, deleted_at
 `
 
 type UpdateFormTemplateParams struct {
-	ID          uuid.UUID   `json:"id"`
-	Title       string      `json:"title"`
-	Description pgtype.Text `json:"description"`
-	Category    pgtype.Text `json:"category"`
-	IsActive    bool        `json:"is_active"`
+	ID             uuid.UUID   `json:"id"`
+	Title          string      `json:"title"`
+	Description    pgtype.Text `json:"description"`
+	Category       pgtype.Text `json:"category"`
+	IsActive       bool        `json:"is_active"`
+	OrganizationID uuid.UUID   `json:"organization_id"`
 }
 
 func (q *Queries) UpdateFormTemplate(ctx context.Context, arg UpdateFormTemplateParams) (FormTemplate, error) {
@@ -2630,6 +2747,7 @@ func (q *Queries) UpdateFormTemplate(ctx context.Context, arg UpdateFormTemplate
 		arg.Description,
 		arg.Category,
 		arg.IsActive,
+		arg.OrganizationID,
 	)
 	var i FormTemplate
 	err := row.Scan(
@@ -2641,6 +2759,7 @@ func (q *Queries) UpdateFormTemplate(ctx context.Context, arg UpdateFormTemplate
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.OrganizationID,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -2731,8 +2850,8 @@ UPDATE partners SET
   email=$3,
   phone=$4,
   status=$5
-WHERE id = $1
-RETURNING id, organization_id, name, email, phone, status, created_at, updated_at
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, organization_id, name, email, phone, status, created_at, updated_at, deleted_at
 `
 
 type UpdatePartnerParams struct {
@@ -2761,6 +2880,7 @@ func (q *Queries) UpdatePartner(ctx context.Context, arg UpdatePartnerParams) (P
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -2795,8 +2915,8 @@ func (q *Queries) UpdatePartnerInvitationStatus(ctx context.Context, arg UpdateP
 const updatePartnerStatus = `-- name: UpdatePartnerStatus :one
 UPDATE partners SET
   status=$2
-WHERE id = $1
-RETURNING id, organization_id, name, email, phone, status, created_at, updated_at
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, organization_id, name, email, phone, status, created_at, updated_at, deleted_at
 `
 
 type UpdatePartnerStatusParams struct {
@@ -2816,6 +2936,7 @@ func (q *Queries) UpdatePartnerStatus(ctx context.Context, arg UpdatePartnerStat
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -2824,17 +2945,25 @@ const updateRole = `-- name: UpdateRole :one
 UPDATE roles SET
   name = $2,
   description = $3
-WHERE id = $1 RETURNING id, name, description, created_at, updated_at, organization_id
+WHERE id = $1
+  AND organization_id = $4
+RETURNING id, name, description, created_at, updated_at, organization_id
 `
 
 type UpdateRoleParams struct {
-	ID          uuid.UUID   `json:"id"`
-	Name        string      `json:"name"`
-	Description pgtype.Text `json:"description"`
+	ID             uuid.UUID   `json:"id"`
+	Name           string      `json:"name"`
+	Description    pgtype.Text `json:"description"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
 }
 
 func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error) {
-	row := q.db.QueryRow(ctx, updateRole, arg.ID, arg.Name, arg.Description)
+	row := q.db.QueryRow(ctx, updateRole,
+		arg.ID,
+		arg.Name,
+		arg.Description,
+		arg.OrganizationID,
+	)
 	var i Role
 	err := row.Scan(
 		&i.ID,

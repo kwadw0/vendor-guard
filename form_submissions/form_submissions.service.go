@@ -145,7 +145,7 @@ func (s *formSubmissionService) GetSubmissionByID(ctx context.Context, id string
 
 	org, orgErr := s.repo.GetOrganizationByUserID(ctx, userUUID)
 	if orgErr == nil {
-		form, err := s.repo.GetFormByID(ctx, submission.FormID)
+		form, err := s.repo.GetFormByIDIncludingDeleted(ctx, submission.FormID)
 		if err != nil || form.OrganizationID != org.ID {
 			return FormSubmissionResponse{}, ErrAccessDenied
 		}
@@ -178,7 +178,7 @@ func (s *formSubmissionService) GetSubmissionEnrichedByID(ctx context.Context, i
 	org, orgErr := s.repo.GetOrganizationByUserID(ctx, userUUID)
 	if orgErr == nil {
 		// org member: verify submission belongs to org via form org
-		form, err := s.repo.GetFormByID(ctx, row.FormID)
+		form, err := s.repo.GetFormByIDIncludingDeleted(ctx, row.FormID)
 		if err != nil || form.OrganizationID != org.ID {
 			return EnrichedSubmissionResponse{}, ErrAccessDenied
 		}
@@ -207,7 +207,7 @@ func (s *formSubmissionService) GetSubmissionsByFormID(ctx context.Context, form
 		return nil, ErrAccessDenied
 	}
 
-	form, err := s.repo.GetFormByID(ctx, formUUID)
+	form, err := s.repo.GetFormByIDIncludingDeleted(ctx, formUUID)
 	if err != nil || form.OrganizationID != org.ID {
 		return nil, ErrAccessDenied
 	}
@@ -238,7 +238,7 @@ func (s *formSubmissionService) GetSubmissionsByPartnerID(ctx context.Context, p
 	// Org members may read submissions of partners in their own org
 	// (vendor profile page); partner users may read only their own.
 	if org, orgErr := s.repo.GetOrganizationByUserID(ctx, userUUID); orgErr == nil {
-		partner, err := s.repo.GetPartnerById(ctx, partnerUUID)
+		partner, err := s.repo.GetPartnerByIDIncludingDeleted(ctx, partnerUUID)
 		if err != nil {
 			return nil, ErrAccessDenied
 		}
@@ -413,7 +413,7 @@ func (s *formSubmissionService) ReviewSubmission(ctx context.Context, id string,
 		return FormSubmissionResponse{}, ErrSubmissionNotFound
 	}
 
-	form, err := s.repo.GetFormByID(ctx, submission.FormID)
+	form, err := s.repo.GetFormByIDIncludingDeleted(ctx, submission.FormID)
 	if err != nil || form.OrganizationID != org.ID {
 		return FormSubmissionResponse{}, ErrAccessDenied
 	}

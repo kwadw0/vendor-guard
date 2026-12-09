@@ -74,6 +74,7 @@ type Form struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	AllowResubmit  bool               `json:"allow_resubmit"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type FormAssignment struct {
@@ -129,6 +130,7 @@ type FormSubmission struct {
 	ReviewedBy  pgtype.UUID        `json:"reviewed_by"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt   pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type FormTemplate struct {
@@ -140,6 +142,7 @@ type FormTemplate struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	OrganizationID pgtype.UUID        `json:"organization_id"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type Organization struct {
@@ -174,6 +177,7 @@ type Partner struct {
 	Status         NullPartnerStatus  `json:"status"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type PartnerInvitation struct {

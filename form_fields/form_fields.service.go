@@ -335,7 +335,11 @@ func (s *formFieldService) CreateTemplateField(ctx context.Context, templateID s
 	if err != nil {
 		return FormFieldResponse{}, err
 	}
-	if _, err := s.repo.GetFormTemplateByID(ctx, templateUUID); err != nil {
+	// Legacy template path without a caller context: only the platform library
+	// is visible. The unified form_templates service is the supported path.
+	if _, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID: templateUUID,
+	}); err != nil {
 		return FormFieldResponse{}, ErrTemplateNotFound
 	}
 	var validationJSON []byte

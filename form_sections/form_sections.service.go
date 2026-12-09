@@ -75,7 +75,10 @@ func (s *sectionService) CreateTemplateSection(ctx context.Context, templateID s
 	if err != nil {
 		return SectionResponse{}, err
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: authz.OrgID(ctx, s.repo, userID),
+	})
 	if err != nil {
 		return SectionResponse{}, ErrTemplateNotFound
 	}
@@ -134,7 +137,10 @@ func (s *sectionService) GetTemplateSections(ctx context.Context, templateID str
 	if err != nil {
 		return nil, err
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: authz.OrgID(ctx, s.repo, userID),
+	})
 	if err != nil {
 		return nil, ErrTemplateNotFound
 	}
@@ -178,7 +184,10 @@ func (s *sectionService) UpdateSection(ctx context.Context, sectionID string, dt
 			return SectionResponse{}, ErrAccessDenied
 		}
 	case section.TemplateID.Valid:
-		template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(section.TemplateID.Bytes))
+		template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+			ID:             uuid.UUID(section.TemplateID.Bytes),
+			OrganizationID: authz.OrgID(ctx, s.repo, userID),
+		})
 		if err != nil {
 			return SectionResponse{}, ErrTemplateNotFound
 		}
@@ -227,7 +236,10 @@ func (s *sectionService) DeleteSection(ctx context.Context, sectionID string, us
 			return ErrAccessDenied
 		}
 	case section.TemplateID.Valid:
-		template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(section.TemplateID.Bytes))
+		template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+			ID:             uuid.UUID(section.TemplateID.Bytes),
+			OrganizationID: authz.OrgID(ctx, s.repo, userID),
+		})
 		if err != nil {
 			return ErrTemplateNotFound
 		}

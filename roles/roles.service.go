@@ -98,11 +98,11 @@ func (s *roleService) GetRoleByID(ctx context.Context, id string, userID string)
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
 	}
-	role, err := s.queries.GetRoleByID(ctx, rid)
+	role, err := s.queries.GetRoleByID(ctx, repo.GetRoleByIDParams{
+		ID:             rid,
+		OrganizationID: membership.OrganizationID,
+	})
 	if err != nil {
-		return RoleResponseDto{}, ErrRoleNotFound
-	}
-	if role.OrganizationID.Valid && role.OrganizationID.Bytes != membership.OrganizationID {
 		return RoleResponseDto{}, ErrRoleNotFound
 	}
 	return mapToDto(role), nil
@@ -118,7 +118,10 @@ func (s *roleService) UpdateRole(ctx context.Context, id string, dto UpdateRoleD
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
 	}
-	existing, err := s.queries.GetRoleByID(ctx, rid)
+	existing, err := s.queries.GetRoleByID(ctx, repo.GetRoleByIDParams{
+		ID:             rid,
+		OrganizationID: membership.OrganizationID,
+	})
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
 	}
@@ -147,9 +150,10 @@ func (s *roleService) UpdateRole(ctx context.Context, id string, dto UpdateRoleD
 	}
 
 	updated, err := s.queries.UpdateRole(ctx, repo.UpdateRoleParams{
-		ID:          rid,
-		Name:        name,
-		Description: toPgText(description),
+		ID:             rid,
+		Name:           name,
+		Description:    toPgText(description),
+		OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -170,7 +174,10 @@ func (s *roleService) DeleteRole(ctx context.Context, id string, userID string) 
 	if err != nil {
 		return ErrRoleNotFound
 	}
-	existing, err := s.queries.GetRoleByID(ctx, rid)
+	existing, err := s.queries.GetRoleByID(ctx, repo.GetRoleByIDParams{
+		ID:             rid,
+		OrganizationID: membership.OrganizationID,
+	})
 	if err != nil {
 		return ErrRoleNotFound
 	}
@@ -195,7 +202,10 @@ func (s *roleService) DeleteRole(ctx context.Context, id string, userID string) 
 		return ErrRoleInUse
 	}
 
-	_, err = s.queries.DeleteRole(ctx, rid)
+	_, err = s.queries.DeleteRole(ctx, repo.DeleteRoleParams{
+		ID:             rid,
+		OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
+	})
 	return err
 }
 

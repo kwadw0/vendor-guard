@@ -54,27 +54,31 @@ type Querier interface {
 	// ============================================================
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	DeactivatePartnerUsers(ctx context.Context, partnerID uuid.UUID) error
 	DeleteEmailVerificationByToken(ctx context.Context, token string) error
 	DeleteEmailVerificationByUserID(ctx context.Context, userID uuid.UUID) error
 	DeleteForm(ctx context.Context, id uuid.UUID) error
 	DeleteFormField(ctx context.Context, id uuid.UUID) error
 	DeleteFormSection(ctx context.Context, id uuid.UUID) error
-	DeleteFormTemplate(ctx context.Context, id uuid.UUID) error
+	DeleteFormTemplate(ctx context.Context, arg DeleteFormTemplateParams) error
 	DeleteOrganization(ctx context.Context, id uuid.UUID) error
 	DeleteOrganizationMember(ctx context.Context, arg DeleteOrganizationMemberParams) error
 	DeletePartner(ctx context.Context, id uuid.UUID) error
 	DeletePasswordResetByToken(ctx context.Context, token string) error
-	DeleteRole(ctx context.Context, id uuid.UUID) (Role, error)
+	DeleteRole(ctx context.Context, arg DeleteRoleParams) (Role, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) error
+	ExpirePendingPartnerInvitations(ctx context.Context, partnerID uuid.UUID) error
 	ExpireSupersededPartnerInvitations(ctx context.Context, arg ExpireSupersededPartnerInvitationsParams) error
 	// Platform library (organization_id IS NULL) plus the caller's org templates.
 	GetAllFormTemplates(ctx context.Context, organizationID pgtype.UUID) ([]FormTemplate, error)
 	GetAllOrganizations(ctx context.Context) ([]Organization, error)
-	GetAllPartners(ctx context.Context) ([]Partner, error)
 	GetAssignmentsByFormID(ctx context.Context, arg GetAssignmentsByFormIDParams) ([]GetAssignmentsByFormIDRow, error)
 	GetAssignmentsByPartnerID(ctx context.Context, arg GetAssignmentsByPartnerIDParams) ([]GetAssignmentsByPartnerIDRow, error)
 	GetEmailVerificationByToken(ctx context.Context, token string) (EmailVerificationToken, error)
 	GetFormByID(ctx context.Context, id uuid.UUID) (Form, error)
+	// History/authorization lookups only: archived forms keep their submissions
+	// readable by the owning org.
+	GetFormByIDIncludingDeleted(ctx context.Context, id uuid.UUID) (Form, error)
 	GetFormFieldByID(ctx context.Context, id uuid.UUID) (FormField, error)
 	GetFormFieldsByFormID(ctx context.Context, formID pgtype.UUID) ([]FormField, error)
 	GetFormFieldsBySectionID(ctx context.Context, sectionID uuid.UUID) ([]FormField, error)
@@ -83,7 +87,7 @@ type Querier interface {
 	GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UUID) ([]FormSubmission, error)
 	GetFormSubmissionsByPartnerID(ctx context.Context, partnerID uuid.UUID) ([]FormSubmission, error)
-	GetFormTemplateByID(ctx context.Context, id uuid.UUID) (FormTemplate, error)
+	GetFormTemplateByID(ctx context.Context, arg GetFormTemplateByIDParams) (FormTemplate, error)
 	GetFormsByOrg(ctx context.Context, organizationID uuid.UUID) ([]Form, error)
 	GetLiveAssignment(ctx context.Context, arg GetLiveAssignmentParams) (FormAssignment, error)
 	GetOrganizationById(ctx context.Context, id uuid.UUID) (Organization, error)
@@ -91,13 +95,17 @@ type Querier interface {
 	GetOrganizationByUserID(ctx context.Context, dollar_1 uuid.UUID) (Organization, error)
 	GetOrganizationMember(ctx context.Context, arg GetOrganizationMemberParams) (GetOrganizationMemberRow, error)
 	GetOrganizationMembershipByUserID(ctx context.Context, userID uuid.UUID) (GetOrganizationMembershipByUserIDRow, error)
+	// History/authorization lookups only: an archived vendor's submissions stay
+	// readable by the owning org.
+	GetPartnerByIDIncludingDeleted(ctx context.Context, id uuid.UUID) (Partner, error)
 	GetPartnerById(ctx context.Context, id uuid.UUID) (Partner, error)
 	GetPartnerByUserID(ctx context.Context, dollar_1 uuid.UUID) (Partner, error)
 	GetPartnerInvitationByToken(ctx context.Context, token string) (PartnerInvitation, error)
 	GetPartnerInvitationsByPartner(ctx context.Context, partnerID uuid.UUID) ([]PartnerInvitation, error)
 	GetPartnersByOrg(ctx context.Context, organizationID uuid.UUID) ([]Partner, error)
 	GetPasswordResetByToken(ctx context.Context, token string) (PasswordResetToken, error)
-	GetRoleByID(ctx context.Context, id uuid.UUID) (Role, error)
+	// Platform roles plus the caller's org roles only.
+	GetRoleByID(ctx context.Context, arg GetRoleByIDParams) (Role, error)
 	// Built-in platform role lookup (organization_id IS NULL).
 	GetRoleByName(ctx context.Context, name string) (Role, error)
 	GetRoleByNameAndOrg(ctx context.Context, arg GetRoleByNameAndOrgParams) (Role, error)
@@ -114,6 +122,8 @@ type Querier interface {
 	ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) ([]User, error)
 	MarkPasswordResetUsed(ctx context.Context, id uuid.UUID) (PasswordResetToken, error)
 	ReviewFormSubmission(ctx context.Context, arg ReviewFormSubmissionParams) (FormSubmission, error)
+	RevokeAssignmentsByForm(ctx context.Context, formID uuid.UUID) error
+	RevokeAssignmentsByPartner(ctx context.Context, partnerID uuid.UUID) error
 	RevokeRefreshToken(ctx context.Context, id uuid.UUID) error
 	UnverifyUserEmail(ctx context.Context, id uuid.UUID) (User, error)
 	UpdateAssignmentStatus(ctx context.Context, arg UpdateAssignmentStatusParams) (FormAssignment, error)
