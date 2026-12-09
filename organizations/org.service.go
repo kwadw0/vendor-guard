@@ -4,42 +4,70 @@ import (
 	"context"
 	"errors"
 
+	"preuvio/internal/authz"
+	appErrors "preuvio/internal/common"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var ErrOrganizationNotFound = errors.New("organization not found")
-var ErrAccessDenied = errors.New("access denied")
+var (
+	ErrOrganizationNotFound = errors.New("organization not found")
+	ErrAccessDenied         = errors.New("access denied")
+	ErrAlreadyMember        = errors.New("you already belong to an organization")
+	ErrNameExists           = errors.New("organization name already exists")
+)
 
 type OrganizationService interface {
 	CreateOrganization(ctx context.Context, dto CreateOrganizationDto, userID string) (OrganizationResponseDto, error)
-	GetOrganizationById(ctx context.Context, id uuid.UUID) (OrganizationResponseDto, error)
+	GetOrganizationById(ctx context.Context, id uuid.UUID, userID string) (OrganizationResponseDto, error)
 	GetOrganizationByUserID(ctx context.Context, userID string) (OrganizationResponseDto, error)
-	GetAllOrganizations(ctx context.Context) ([]OrganizationResponseDto, error)
-	UpdateOrganization(ctx context.Context, id uuid.UUID, dto UpdateOrganizationDto) (OrganizationResponseDto, error)
-	DeleteOrganization(ctx context.Context, id uuid.UUID) error
-	VerifyOrgMember(ctx context.Context, userID string, orgID uuid.UUID) error
+	GetAllOrganizations(ctx context.Context, userID string) ([]OrganizationResponseDto, error)
+	UpdateOrganization(ctx context.Context, id uuid.UUID, dto UpdateOrganizationDto, userID string) (OrganizationResponseDto, error)
+	DeleteOrganization(ctx context.Context, id uuid.UUID, userID string) error
 }
 
 type organizationService struct {
 	queries *repo.Queries
+	pool    *pgxpool.Pool
 }
 
-func NewOrganizationService(queries *repo.Queries) OrganizationService {
-	return &organizationService{queries: queries}
+func NewOrganizationService(pool *pgxpool.Pool, queries *repo.Queries) OrganizationService {
+	return &organizationService{queries: queries, pool: pool}
 }
 
 func (s *organizationService) CreateOrganization(ctx context.Context, dto CreateOrganizationDto, userID string) (OrganizationResponseDto, error) {
-	// Parse the user ID coming from the JWT claim (always a string).
 	uid, err := uuid.Parse(userID)
 	if err != nil {
-		return OrganizationResponseDto{}, errors.New("invalid user id")
+		return OrganizationResponseDto{}, appErrors.ErrInvalidUser
 	}
 
-	// 1. Create the organization.
-	org, err := s.queries.CreateOrganization(ctx, repo.CreateOrganizationParams{
+	user, err := s.queries.GetUserByID(ctx, uid)
+	if err != nil {
+		return OrganizationResponseDto{}, appErrors.ErrUserNotFound
+	}
+	if user.PartnerID.Valid {
+		return OrganizationResponseDto{}, ErrAccessDenied
+	}
+	if _, err := s.queries.GetOrganizationMembershipByUserID(ctx, uid); err == nil {
+		return OrganizationResponseDto{}, ErrAlreadyMember
+	}
+
+	ownerRole, err := s.queries.GetRoleByName(ctx, "owner")
+	if err != nil {
+		return OrganizationResponseDto{}, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return OrganizationResponseDto{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	qtx := s.queries.WithTx(tx)
+
+	org, err := qtx.CreateOrganization(ctx, repo.CreateOrganizationParams{
 		Name:                dto.Name,
 		Description:         toPgText(dto.Description),
 		WebsiteUrl:          toPgText(dto.WebsiteURL),
@@ -49,22 +77,38 @@ func (s *organizationService) CreateOrganization(ctx context.Context, dto Create
 		OwnerRole:           dto.OwnerRole,
 	})
 	if err != nil {
+		if appErrors.IsUniqueViolation(err) {
+			return OrganizationResponseDto{}, ErrNameExists
+		}
 		return OrganizationResponseDto{}, err
 	}
 
-	// 2. Link the authenticated user to the newly created organization.
-	_, err = s.queries.UpdateUserOrganization(ctx, repo.UpdateUserOrganizationParams{
+	// Membership is authoritative; users.organization_id stays in sync for
+	// the legacy column and existing queries.
+	if _, err := qtx.CreateOrganizationMember(ctx, repo.CreateOrganizationMemberParams{
+		OrganizationID: org.ID,
+		UserID:         uid,
+		RoleID:         ownerRole.ID,
+	}); err != nil {
+		return OrganizationResponseDto{}, err
+	}
+	if _, err := qtx.UpdateUserOrganization(ctx, repo.UpdateUserOrganizationParams{
 		ID:             uid,
 		OrganizationID: pgtype.UUID{Bytes: org.ID, Valid: true},
-	})
-	if err != nil {
+	}); err != nil {
 		return OrganizationResponseDto{}, err
 	}
 
+	if err := tx.Commit(ctx); err != nil {
+		return OrganizationResponseDto{}, err
+	}
 	return mapToDto(org), nil
 }
 
-func (s *organizationService) GetOrganizationById(ctx context.Context, id uuid.UUID) (OrganizationResponseDto, error) {
+func (s *organizationService) GetOrganizationById(ctx context.Context, id uuid.UUID, userID string) (OrganizationResponseDto, error) {
+	if _, err := authz.RequireOrgMember(ctx, s.queries, userID, id); err != nil {
+		return OrganizationResponseDto{}, ErrAccessDenied
+	}
 	org, err := s.queries.GetOrganizationById(ctx, id)
 	if err != nil {
 		return OrganizationResponseDto{}, ErrOrganizationNotFound
@@ -75,9 +119,8 @@ func (s *organizationService) GetOrganizationById(ctx context.Context, id uuid.U
 func (s *organizationService) GetOrganizationByUserID(ctx context.Context, userID string) (OrganizationResponseDto, error) {
 	uid, err := uuid.Parse(userID)
 	if err != nil {
-		return OrganizationResponseDto{}, errors.New("invalid user id")
+		return OrganizationResponseDto{}, appErrors.ErrInvalidUser
 	}
-
 	org, err := s.queries.GetOrganizationByUserID(ctx, uid)
 	if err != nil {
 		return OrganizationResponseDto{}, ErrOrganizationNotFound
@@ -85,26 +128,28 @@ func (s *organizationService) GetOrganizationByUserID(ctx context.Context, userI
 	return mapToDto(org), nil
 }
 
-func (s *organizationService) GetAllOrganizations(ctx context.Context) ([]OrganizationResponseDto, error) {
-	orgs, err := s.queries.GetAllOrganizations(ctx)
+// GetAllOrganizations returns only organizations the caller belongs to.
+func (s *organizationService) GetAllOrganizations(ctx context.Context, userID string) ([]OrganizationResponseDto, error) {
+	org, err := s.GetOrganizationByUserID(ctx, userID)
 	if err != nil {
+		if errors.Is(err, ErrOrganizationNotFound) {
+			return []OrganizationResponseDto{}, nil
+		}
 		return nil, err
 	}
-
-	dtos := make([]OrganizationResponseDto, len(orgs))
-	for i, org := range orgs {
-		dtos[i] = mapToDto(org)
-	}
-	return dtos, nil
+	return []OrganizationResponseDto{org}, nil
 }
 
-func (s *organizationService) UpdateOrganization(ctx context.Context, id uuid.UUID, dto UpdateOrganizationDto) (OrganizationResponseDto, error) {
+func (s *organizationService) UpdateOrganization(ctx context.Context, id uuid.UUID, dto UpdateOrganizationDto, userID string) (OrganizationResponseDto, error) {
+	if _, err := authz.RequireOrgAdmin(ctx, s.queries, userID, id); err != nil {
+		return OrganizationResponseDto{}, ErrAccessDenied
+	}
+
 	existing, err := s.queries.GetOrganizationById(ctx, id)
 	if err != nil {
 		return OrganizationResponseDto{}, ErrOrganizationNotFound
 	}
 
-	// Partial update: nil fields keep existing values (PATCH semantics).
 	name := existing.Name
 	if dto.Name != nil {
 		name = *dto.Name
@@ -145,33 +190,22 @@ func (s *organizationService) UpdateOrganization(ctx context.Context, id uuid.UU
 		OwnerRole:           ownerRole,
 	})
 	if err != nil {
+		if appErrors.IsUniqueViolation(err) {
+			return OrganizationResponseDto{}, ErrNameExists
+		}
 		return OrganizationResponseDto{}, err
 	}
 	return mapToDto(org), nil
 }
 
-func (s *organizationService) DeleteOrganization(ctx context.Context, id uuid.UUID) error {
+func (s *organizationService) DeleteOrganization(ctx context.Context, id uuid.UUID, userID string) error {
+	if _, err := authz.RequireOrgOwner(ctx, s.queries, userID, id); err != nil {
+		return ErrAccessDenied
+	}
 	if _, err := s.queries.GetOrganizationById(ctx, id); err != nil {
 		return ErrOrganizationNotFound
 	}
 	return s.queries.DeleteOrganization(ctx, id)
-}
-
-// VerifyOrgMember returns the org if the user belongs to it, else ErrAccessDenied.
-// Used by handlers to gate writes to the caller's own organization.
-func (s *organizationService) VerifyOrgMember(ctx context.Context, userID string, orgID uuid.UUID) error {
-	uid, err := uuid.Parse(userID)
-	if err != nil {
-		return ErrAccessDenied
-	}
-	org, err := s.queries.GetOrganizationByUserID(ctx, uid)
-	if err != nil {
-		return ErrAccessDenied
-	}
-	if org.ID != orgID {
-		return ErrAccessDenied
-	}
-	return nil
 }
 
 // --- helpers ---

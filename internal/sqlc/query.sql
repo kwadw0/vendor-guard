@@ -6,7 +6,8 @@ INSERT INTO users (
   password,
   phone,
   role_id,
-  avatar_url
+  avatar_url,
+  organization_id
 ) VALUES (
   $1,
   $2,
@@ -14,7 +15,8 @@ INSERT INTO users (
   $4,
   $5,
   $6,
-  $7
+  $7,
+  $8
 ) RETURNING *;
 
 -- name: GetUserByEmail :one
@@ -44,12 +46,11 @@ RETURNING *;
 DELETE FROM users
 WHERE id = $1;
 
--- name: ListUsers :many
-SELECT *
-FROM users
-ORDER BY created_at DESC
-LIMIT $1
-OFFSET $2;
+-- name: ListUsersByOrg :many
+SELECT u.* FROM users u
+JOIN organization_members om ON om.user_id = u.id
+WHERE om.organization_id = $1
+ORDER BY u.created_at DESC;
 
 -- name: UpdateUserOrganization :one
 UPDATE users SET
@@ -80,6 +81,9 @@ WHERE id = $1;
 
 -- name: VerifyUserEmail :one
 UPDATE users SET email_verified = true WHERE id = $1 RETURNING *;
+
+-- name: UnverifyUserEmail :one
+UPDATE users SET email_verified = false WHERE id = $1 RETURNING *;
 
 -- name: CreateEmailVerificationToken :one
 INSERT INTO email_verification_tokens (user_id, token, expires_at)
@@ -116,20 +120,32 @@ DELETE FROM password_reset_tokens WHERE token = $1;
 -- name: CreateRole :one
 INSERT INTO roles (
   name,
-  description
+  description,
+  organization_id
 ) VALUES (
   $1,
-  $2
+  $2,
+  $3
 ) RETURNING *;
 
 -- name: GetRoleByID :one
 SELECT * FROM roles WHERE id = $1;
 
 -- name: GetRoleByName :one
-SELECT * FROM roles WHERE name = $1;
+-- Built-in platform role lookup (organization_id IS NULL).
+SELECT * FROM roles WHERE name = $1 AND organization_id IS NULL;
+
+-- name: GetRoleByNameAndOrg :one
+SELECT * FROM roles
+WHERE name = sqlc.arg(name)
+  AND organization_id IS NOT DISTINCT FROM sqlc.narg(organization_id)::uuid;
 
 -- name: ListRoles :many
-SELECT * FROM roles;
+-- Built-in roles plus the caller's org roles.
+SELECT * FROM roles
+WHERE organization_id IS NULL
+   OR organization_id = sqlc.narg(organization_id)::uuid
+ORDER BY (organization_id IS NOT NULL), name;
 
 -- name: UpdateRole :one
 UPDATE roles SET
@@ -139,6 +155,70 @@ WHERE id = $1 RETURNING *;
 
 -- name: DeleteRole :one
 DELETE FROM roles WHERE id = $1 RETURNING *;
+
+-- ============================================================
+-- ORGANIZATION MEMBERS
+-- ============================================================
+
+-- name: CreateOrganizationMember :one
+INSERT INTO organization_members (
+  organization_id,
+  user_id,
+  role_id
+) VALUES (
+  $1,
+  $2,
+  $3
+) RETURNING *;
+
+-- name: GetOrganizationMember :one
+SELECT om.*, r.name AS role_name
+FROM organization_members om
+JOIN roles r ON r.id = om.role_id
+WHERE om.organization_id = $1 AND om.user_id = $2;
+
+-- name: GetOrganizationMembershipByUserID :one
+SELECT om.organization_id, om.user_id, om.role_id, r.name AS role_name
+FROM organization_members om
+JOIN roles r ON r.id = om.role_id
+WHERE om.user_id = $1;
+
+-- name: ListOrganizationMembersByOrg :many
+SELECT om.organization_id,
+       om.user_id,
+       om.role_id,
+       r.name AS role_name,
+       u.first_name,
+       u.last_name,
+       u.email,
+       u.phone,
+       u.avatar_url,
+       u.is_active,
+       u.created_at AS user_created_at
+FROM organization_members om
+JOIN users u ON u.id = om.user_id
+JOIN roles r ON r.id = om.role_id
+WHERE om.organization_id = $1
+ORDER BY u.created_at DESC;
+
+-- name: UpdateOrganizationMemberRole :one
+UPDATE organization_members SET
+  role_id = $3
+WHERE organization_id = $1 AND user_id = $2
+RETURNING *;
+
+-- name: DeleteOrganizationMember :exec
+DELETE FROM organization_members
+WHERE organization_id = $1 AND user_id = $2;
+
+-- name: CountOrganizationMembersByRole :one
+SELECT COUNT(*) FROM organization_members WHERE role_id = $1;
+
+-- name: CountUsersByRole :one
+SELECT COUNT(*) FROM users WHERE role_id = $1;
+
+-- name: CountPartnerInvitationsByRole :one
+SELECT COUNT(*) FROM partner_invitations WHERE role_id = $1;
 
 -- name: CreateOrganization :one
 INSERT INTO organizations (
@@ -166,9 +246,10 @@ SELECT * FROM organizations WHERE id = $1;
 SELECT * FROM organizations;
 
 -- name: GetOrganizationByUserID :one
+-- Membership table is the source of truth for tenant scoping.
 SELECT o.* FROM organizations o
-INNER JOIN users u ON u.organization_id = o.id
-WHERE u.id = $1::uuid;
+INNER JOIN organization_members om ON om.organization_id = o.id
+WHERE om.user_id = $1::uuid;
 
 -- name: UpdateOrganization :one
 UPDATE organizations SET
@@ -269,20 +350,24 @@ WHERE partner_id = $1 AND email = $2 AND status = 'pending' AND id != $3;
 INSERT INTO form_templates (
   title,
   description,
-  category
+  category,
+  organization_id
 ) VALUES (
   $1,
   $2,
-  $3
+  $3,
+  $4
 ) RETURNING *;
 
 -- name: GetFormTemplateByID :one
 SELECT * FROM form_templates WHERE id = $1;
 
 -- name: GetAllFormTemplates :many
+-- Platform library (organization_id IS NULL) plus the caller's org templates.
 SELECT * FROM form_templates
 WHERE is_active = true
-ORDER BY created_at DESC;
+  AND (organization_id IS NULL OR organization_id = sqlc.narg(organization_id)::uuid)
+ORDER BY (organization_id IS NOT NULL), created_at DESC;
 
 -- name: UpdateFormTemplate :one
 UPDATE form_templates SET

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"preuvio/middleware"
 	"preuvio/utils"
 
 	"github.com/go-playground/validator/v10"
@@ -13,6 +14,7 @@ type Handler interface {
 	Signup(w http.ResponseWriter, r *http.Request)
 	Login(w http.ResponseWriter, r *http.Request)
 	RefreshToken(w http.ResponseWriter, r *http.Request)
+	Logout(w http.ResponseWriter, r *http.Request)
 	VerifyEmail(w http.ResponseWriter, r *http.Request)
 	ForgotPassword(w http.ResponseWriter, r *http.Request)
 	ResetPassword(w http.ResponseWriter, r *http.Request)
@@ -92,11 +94,16 @@ func (h *handler) Login(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.service.Login(r.Context(), dto)
 	if err != nil {
-		if errors.Is(err, ErrInvalidCredentials) {
+		switch {
+		case errors.Is(err, ErrInvalidCredentials):
 			utils.ErrorJSON(w, http.StatusUnauthorized, err, "INVALID_CREDENTIALS")
-			return
+		case errors.Is(err, ErrAccountDisabled):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "ACCOUNT_DISABLED")
+		case errors.Is(err, ErrEmailNotVerified):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "EMAIL_NOT_VERIFIED")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 
@@ -139,6 +146,29 @@ func (h *handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	utils.WriteJSON(w, http.StatusOK, "Token refreshed successfully", res)
+}
+
+// Logout godoc
+//
+//	@Summary		Log out
+//	@Description	Revokes the caller's refresh token. Access tokens expire after 15 minutes.
+//	@Tags			auth
+//	@Produce		json
+//	@Success		200	{object}	utils.SuccessResponse	"Logged out successfully"
+//	@Failure		401	{object}	utils.ErrorResponse		"Unauthorized"
+//	@Security		BearerAuth
+//	@Router			/api/auth/logout [post]
+func (h *handler) Logout(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r)
+	if userID == "" {
+		utils.ErrorJSON(w, http.StatusUnauthorized, errors.New("unauthorized"), "UNAUTHORIZED")
+		return
+	}
+	if err := h.service.Logout(r.Context(), userID); err != nil {
+		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		return
+	}
+	utils.WriteJSON(w, http.StatusOK, "Logged out successfully", nil)
 }
 
 // VerifyEmail godoc

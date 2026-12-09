@@ -943,6 +943,8 @@ definitions:
         type: string
       name:
         type: string
+      organization_id:
+        type: string
       updated_at:
         type: string
     type: object
@@ -1006,10 +1008,14 @@ definitions:
         type: string
       email:
         type: string
+      email_verified:
+        type: boolean
       first_name:
         type: string
       id:
         type: string
+      is_active:
+        type: boolean
       last_name:
         type: string
       organization_id:
@@ -1179,6 +1185,26 @@ paths:
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
       summary: User login
+      tags:
+      - auth
+  /api/auth/logout:
+    post:
+      description: Revokes the caller's refresh token. Access tokens expire after
+        15 minutes.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Logged out successfully
+          schema:
+            $ref: '#/definitions/utils.SuccessResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Log out
       tags:
       - auth
   /api/auth/refresh:
@@ -2003,7 +2029,7 @@ paths:
       - form-submissions
   /api/organizations:
     get:
-      description: Retrieve a list of all organizations. Requires Bearer token.
+      description: Returns only the organizations the caller belongs to.
       parameters:
       - description: Page (1-based, default 1)
         in: query
@@ -2036,13 +2062,9 @@ paths:
           description: Unauthorized
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/utils.ErrorResponse'
       security:
       - BearerAuth: []
-      summary: List all organizations (paginated)
+      summary: List my organizations (paginated)
       tags:
       - organizations
     post:
@@ -2130,7 +2152,8 @@ paths:
       tags:
       - organizations
     get:
-      description: Retrieve organization details by its UUID. Requires Bearer token.
+      description: Retrieve organization details by its UUID. Callers must be members
+        of that organization.
       parameters:
       - description: Organization ID
         in: path
@@ -2155,6 +2178,10 @@ paths:
             $ref: '#/definitions/utils.ErrorResponse'
         "401":
           description: Unauthorized
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
         "404":
@@ -3557,7 +3584,7 @@ paths:
       - template-fields
   /api/users:
     get:
-      description: Retrieve a list of all users
+      description: Retrieve only the members of the caller's organization.
       parameters:
       - description: Page (1-based, default 1)
         in: query
@@ -3586,17 +3613,24 @@ paths:
                 meta:
                   $ref: '#/definitions/utils.PaginationMeta'
               type: object
-        "500":
-          description: Internal Server Error
+        "401":
+          description: Unauthorized
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-      summary: Get all users (paginated)
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List users in my organization (paginated)
       tags:
       - users
     post:
       consumes:
       - application/json
-      description: Creates a new user in the system
+      description: Admin-only. Creates a user inside the caller's organization and
+        assigns an allowed role.
       parameters:
       - description: User creation data
         in: body
@@ -3620,16 +3654,27 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-        "500":
-          description: Internal Server Error
+        "401":
+          description: Unauthorized
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-      summary: Create a new user
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Create a user in my organization
       tags:
       - users
   /api/users/{id}:
     delete:
-      description: Delete a user by ID
+      description: Admin-only. Removes a member from the caller's organization. Owners
+        can only be removed by another owner; you cannot delete yourself.
       parameters:
       - description: User ID
         in: path
@@ -3650,15 +3695,26 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-        "500":
-          description: Internal Server Error
+        "401":
+          description: Unauthorized
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Delete a user
       tags:
       - users
     get:
-      description: Retrieve user details by ID
+      description: Returns a user when the caller is that user or a member of the
+        same organization.
       parameters:
       - description: User ID
         in: path
@@ -3681,21 +3737,29 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Get a user by ID
       tags:
       - users
     put:
       consumes:
       - application/json
-      description: Update user details
+      description: Users may update their own profile (name, phone, avatar). Owners/admins
+        may update any member of their organization, including role; email and role
+        changes are admin-only.
       parameters:
       - description: User ID
         in: path
@@ -3724,25 +3788,31 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Update a user
       tags:
       - users
   /api/users/me:
     get:
-      description: Returns the authenticated user from Bearer token
+      description: Returns the authenticated user from the Bearer token
       produces:
       - application/json
       responses:
         "200":
-          description: Current user retrieved successfully
+          description: OK
           schema:
             allOf:
             - $ref: '#/definitions/utils.SuccessResponse'
@@ -3755,7 +3825,7 @@ paths:
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
         "404":
-          description: User not found
+          description: Not Found
           schema:
             $ref: '#/definitions/utils.ErrorResponse'
       security:

@@ -96,6 +96,39 @@ func (q *Queries) CloneTemplateToForm(ctx context.Context, arg CloneTemplateToFo
 	return i, err
 }
 
+const countOrganizationMembersByRole = `-- name: CountOrganizationMembersByRole :one
+SELECT COUNT(*) FROM organization_members WHERE role_id = $1
+`
+
+func (q *Queries) CountOrganizationMembersByRole(ctx context.Context, roleID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countOrganizationMembersByRole, roleID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countPartnerInvitationsByRole = `-- name: CountPartnerInvitationsByRole :one
+SELECT COUNT(*) FROM partner_invitations WHERE role_id = $1
+`
+
+func (q *Queries) CountPartnerInvitationsByRole(ctx context.Context, roleID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countPartnerInvitationsByRole, roleID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUsersByRole = `-- name: CountUsersByRole :one
+SELECT COUNT(*) FROM users WHERE role_id = $1
+`
+
+func (q *Queries) CountUsersByRole(ctx context.Context, roleID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countUsersByRole, roleID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createEmailVerificationToken = `-- name: CreateEmailVerificationToken :one
 INSERT INTO email_verification_tokens (user_id, token, expires_at)
 VALUES ($1, $2, $3) RETURNING id, user_id, token, expires_at, created_at
@@ -368,25 +401,33 @@ const createFormTemplate = `-- name: CreateFormTemplate :one
 INSERT INTO form_templates (
   title,
   description,
-  category
+  category,
+  organization_id
 ) VALUES (
   $1,
   $2,
-  $3
-) RETURNING id, title, description, category, is_active, created_at, updated_at
+  $3,
+  $4
+) RETURNING id, title, description, category, is_active, created_at, updated_at, organization_id
 `
 
 type CreateFormTemplateParams struct {
-	Title       string      `json:"title"`
-	Description pgtype.Text `json:"description"`
-	Category    pgtype.Text `json:"category"`
+	Title          string      `json:"title"`
+	Description    pgtype.Text `json:"description"`
+	Category       pgtype.Text `json:"category"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
 }
 
 // ============================================================
 // FORM TEMPLATES
 // ============================================================
 func (q *Queries) CreateFormTemplate(ctx context.Context, arg CreateFormTemplateParams) (FormTemplate, error) {
-	row := q.db.QueryRow(ctx, createFormTemplate, arg.Title, arg.Description, arg.Category)
+	row := q.db.QueryRow(ctx, createFormTemplate,
+		arg.Title,
+		arg.Description,
+		arg.Category,
+		arg.OrganizationID,
+	)
 	var i FormTemplate
 	err := row.Scan(
 		&i.ID,
@@ -396,6 +437,7 @@ func (q *Queries) CreateFormTemplate(ctx context.Context, arg CreateFormTemplate
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
@@ -451,6 +493,42 @@ func (q *Queries) CreateOrganization(ctx context.Context, arg CreateOrganization
 		&i.PrimaryCustomerType,
 		&i.OwnerRole,
 		&i.IsActive,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const createOrganizationMember = `-- name: CreateOrganizationMember :one
+
+INSERT INTO organization_members (
+  organization_id,
+  user_id,
+  role_id
+) VALUES (
+  $1,
+  $2,
+  $3
+) RETURNING id, organization_id, user_id, role_id, created_at, updated_at
+`
+
+type CreateOrganizationMemberParams struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	RoleID         uuid.UUID `json:"role_id"`
+}
+
+// ============================================================
+// ORGANIZATION MEMBERS
+// ============================================================
+func (q *Queries) CreateOrganizationMember(ctx context.Context, arg CreateOrganizationMemberParams) (OrganizationMember, error) {
+	row := q.db.QueryRow(ctx, createOrganizationMember, arg.OrganizationID, arg.UserID, arg.RoleID)
+	var i OrganizationMember
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.UserID,
+		&i.RoleID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -575,23 +653,26 @@ const createRole = `-- name: CreateRole :one
 
 INSERT INTO roles (
   name,
-  description
+  description,
+  organization_id
 ) VALUES (
   $1,
-  $2
-) RETURNING id, name, description, created_at, updated_at
+  $2,
+  $3
+) RETURNING id, name, description, created_at, updated_at, organization_id
 `
 
 type CreateRoleParams struct {
-	Name        string      `json:"name"`
-	Description pgtype.Text `json:"description"`
+	Name           string      `json:"name"`
+	Description    pgtype.Text `json:"description"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
 }
 
 // ============================================================
 // ROLES
 // ============================================================
 func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error) {
-	row := q.db.QueryRow(ctx, createRole, arg.Name, arg.Description)
+	row := q.db.QueryRow(ctx, createRole, arg.Name, arg.Description, arg.OrganizationID)
 	var i Role
 	err := row.Scan(
 		&i.ID,
@@ -599,6 +680,7 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
@@ -611,7 +693,8 @@ INSERT INTO users (
   password,
   phone,
   role_id,
-  avatar_url
+  avatar_url,
+  organization_id
 ) VALUES (
   $1,
   $2,
@@ -619,18 +702,20 @@ INSERT INTO users (
   $4,
   $5,
   $6,
-  $7
+  $7,
+  $8
 ) RETURNING id, first_name, last_name, email, password, phone, organization_id, role_id, avatar_url, is_active, email_verified, phone_verified, refresh_token, refresh_token_expires_at, created_at, updated_at, partner_id
 `
 
 type CreateUserParams struct {
-	FirstName string      `json:"first_name"`
-	LastName  string      `json:"last_name"`
-	Email     string      `json:"email"`
-	Password  string      `json:"password"`
-	Phone     string      `json:"phone"`
-	RoleID    uuid.UUID   `json:"role_id"`
-	AvatarUrl pgtype.Text `json:"avatar_url"`
+	FirstName      string      `json:"first_name"`
+	LastName       string      `json:"last_name"`
+	Email          string      `json:"email"`
+	Password       string      `json:"password"`
+	Phone          string      `json:"phone"`
+	RoleID         uuid.UUID   `json:"role_id"`
+	AvatarUrl      pgtype.Text `json:"avatar_url"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -642,6 +727,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.Phone,
 		arg.RoleID,
 		arg.AvatarUrl,
+		arg.OrganizationID,
 	)
 	var i User
 	err := row.Scan(
@@ -729,6 +815,21 @@ func (q *Queries) DeleteOrganization(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const deleteOrganizationMember = `-- name: DeleteOrganizationMember :exec
+DELETE FROM organization_members
+WHERE organization_id = $1 AND user_id = $2
+`
+
+type DeleteOrganizationMemberParams struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) DeleteOrganizationMember(ctx context.Context, arg DeleteOrganizationMemberParams) error {
+	_, err := q.db.Exec(ctx, deleteOrganizationMember, arg.OrganizationID, arg.UserID)
+	return err
+}
+
 const deletePartner = `-- name: DeletePartner :exec
 DELETE FROM partners 
 WHERE id = $1
@@ -749,7 +850,7 @@ func (q *Queries) DeletePasswordResetByToken(ctx context.Context, token string) 
 }
 
 const deleteRole = `-- name: DeleteRole :one
-DELETE FROM roles WHERE id = $1 RETURNING id, name, description, created_at, updated_at
+DELETE FROM roles WHERE id = $1 RETURNING id, name, description, created_at, updated_at, organization_id
 `
 
 func (q *Queries) DeleteRole(ctx context.Context, id uuid.UUID) (Role, error) {
@@ -761,6 +862,7 @@ func (q *Queries) DeleteRole(ctx context.Context, id uuid.UUID) (Role, error) {
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
@@ -792,13 +894,15 @@ func (q *Queries) ExpireSupersededPartnerInvitations(ctx context.Context, arg Ex
 }
 
 const getAllFormTemplates = `-- name: GetAllFormTemplates :many
-SELECT id, title, description, category, is_active, created_at, updated_at FROM form_templates
+SELECT id, title, description, category, is_active, created_at, updated_at, organization_id FROM form_templates
 WHERE is_active = true
-ORDER BY created_at DESC
+  AND (organization_id IS NULL OR organization_id = $1::uuid)
+ORDER BY (organization_id IS NOT NULL), created_at DESC
 `
 
-func (q *Queries) GetAllFormTemplates(ctx context.Context) ([]FormTemplate, error) {
-	rows, err := q.db.Query(ctx, getAllFormTemplates)
+// Platform library (organization_id IS NULL) plus the caller's org templates.
+func (q *Queries) GetAllFormTemplates(ctx context.Context, organizationID pgtype.UUID) ([]FormTemplate, error) {
+	rows, err := q.db.Query(ctx, getAllFormTemplates, organizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -814,6 +918,7 @@ func (q *Queries) GetAllFormTemplates(ctx context.Context) ([]FormTemplate, erro
 			&i.IsActive,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OrganizationID,
 		); err != nil {
 			return nil, err
 		}
@@ -1326,7 +1431,7 @@ func (q *Queries) GetFormSubmissionsByPartnerID(ctx context.Context, partnerID u
 }
 
 const getFormTemplateByID = `-- name: GetFormTemplateByID :one
-SELECT id, title, description, category, is_active, created_at, updated_at FROM form_templates WHERE id = $1
+SELECT id, title, description, category, is_active, created_at, updated_at, organization_id FROM form_templates WHERE id = $1
 `
 
 func (q *Queries) GetFormTemplateByID(ctx context.Context, id uuid.UUID) (FormTemplate, error) {
@@ -1340,6 +1445,7 @@ func (q *Queries) GetFormTemplateByID(ctx context.Context, id uuid.UUID) (FormTe
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
@@ -1432,10 +1538,11 @@ func (q *Queries) GetOrganizationById(ctx context.Context, id uuid.UUID) (Organi
 
 const getOrganizationByUserID = `-- name: GetOrganizationByUserID :one
 SELECT o.id, o.name, o.description, o.website_url, o.industry, o.team_size, o.primary_customer_type, o.owner_role, o.is_active, o.created_at, o.updated_at FROM organizations o
-INNER JOIN users u ON u.organization_id = o.id
-WHERE u.id = $1::uuid
+INNER JOIN organization_members om ON om.organization_id = o.id
+WHERE om.user_id = $1::uuid
 `
 
+// Membership table is the source of truth for tenant scoping.
 func (q *Queries) GetOrganizationByUserID(ctx context.Context, dollar_1 uuid.UUID) (Organization, error) {
 	row := q.db.QueryRow(ctx, getOrganizationByUserID, dollar_1)
 	var i Organization
@@ -1451,6 +1558,69 @@ func (q *Queries) GetOrganizationByUserID(ctx context.Context, dollar_1 uuid.UUI
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getOrganizationMember = `-- name: GetOrganizationMember :one
+SELECT om.id, om.organization_id, om.user_id, om.role_id, om.created_at, om.updated_at, r.name AS role_name
+FROM organization_members om
+JOIN roles r ON r.id = om.role_id
+WHERE om.organization_id = $1 AND om.user_id = $2
+`
+
+type GetOrganizationMemberParams struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+type GetOrganizationMemberRow struct {
+	ID             uuid.UUID          `json:"id"`
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	UserID         uuid.UUID          `json:"user_id"`
+	RoleID         uuid.UUID          `json:"role_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	RoleName       string             `json:"role_name"`
+}
+
+func (q *Queries) GetOrganizationMember(ctx context.Context, arg GetOrganizationMemberParams) (GetOrganizationMemberRow, error) {
+	row := q.db.QueryRow(ctx, getOrganizationMember, arg.OrganizationID, arg.UserID)
+	var i GetOrganizationMemberRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.UserID,
+		&i.RoleID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RoleName,
+	)
+	return i, err
+}
+
+const getOrganizationMembershipByUserID = `-- name: GetOrganizationMembershipByUserID :one
+SELECT om.organization_id, om.user_id, om.role_id, r.name AS role_name
+FROM organization_members om
+JOIN roles r ON r.id = om.role_id
+WHERE om.user_id = $1
+`
+
+type GetOrganizationMembershipByUserIDRow struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	RoleID         uuid.UUID `json:"role_id"`
+	RoleName       string    `json:"role_name"`
+}
+
+func (q *Queries) GetOrganizationMembershipByUserID(ctx context.Context, userID uuid.UUID) (GetOrganizationMembershipByUserIDRow, error) {
+	row := q.db.QueryRow(ctx, getOrganizationMembershipByUserID, userID)
+	var i GetOrganizationMembershipByUserIDRow
+	err := row.Scan(
+		&i.OrganizationID,
+		&i.UserID,
+		&i.RoleID,
+		&i.RoleName,
 	)
 	return i, err
 }
@@ -1608,7 +1778,7 @@ func (q *Queries) GetPasswordResetByToken(ctx context.Context, token string) (Pa
 }
 
 const getRoleByID = `-- name: GetRoleByID :one
-SELECT id, name, description, created_at, updated_at FROM roles WHERE id = $1
+SELECT id, name, description, created_at, updated_at, organization_id FROM roles WHERE id = $1
 `
 
 func (q *Queries) GetRoleByID(ctx context.Context, id uuid.UUID) (Role, error) {
@@ -1620,14 +1790,16 @@ func (q *Queries) GetRoleByID(ctx context.Context, id uuid.UUID) (Role, error) {
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
 
 const getRoleByName = `-- name: GetRoleByName :one
-SELECT id, name, description, created_at, updated_at FROM roles WHERE name = $1
+SELECT id, name, description, created_at, updated_at, organization_id FROM roles WHERE name = $1 AND organization_id IS NULL
 `
 
+// Built-in platform role lookup (organization_id IS NULL).
 func (q *Queries) GetRoleByName(ctx context.Context, name string) (Role, error) {
 	row := q.db.QueryRow(ctx, getRoleByName, name)
 	var i Role
@@ -1637,6 +1809,32 @@ func (q *Queries) GetRoleByName(ctx context.Context, name string) (Role, error) 
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
+	)
+	return i, err
+}
+
+const getRoleByNameAndOrg = `-- name: GetRoleByNameAndOrg :one
+SELECT id, name, description, created_at, updated_at, organization_id FROM roles
+WHERE name = $1
+  AND organization_id IS NOT DISTINCT FROM $2::uuid
+`
+
+type GetRoleByNameAndOrgParams struct {
+	Name           string      `json:"name"`
+	OrganizationID pgtype.UUID `json:"organization_id"`
+}
+
+func (q *Queries) GetRoleByNameAndOrg(ctx context.Context, arg GetRoleByNameAndOrgParams) (Role, error) {
+	row := q.db.QueryRow(ctx, getRoleByNameAndOrg, arg.Name, arg.OrganizationID)
+	var i Role
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
@@ -1860,12 +2058,81 @@ func (q *Queries) GetUserByRefreshToken(ctx context.Context, refreshToken pgtype
 	return i, err
 }
 
-const listRoles = `-- name: ListRoles :many
-SELECT id, name, description, created_at, updated_at FROM roles
+const listOrganizationMembersByOrg = `-- name: ListOrganizationMembersByOrg :many
+SELECT om.organization_id,
+       om.user_id,
+       om.role_id,
+       r.name AS role_name,
+       u.first_name,
+       u.last_name,
+       u.email,
+       u.phone,
+       u.avatar_url,
+       u.is_active,
+       u.created_at AS user_created_at
+FROM organization_members om
+JOIN users u ON u.id = om.user_id
+JOIN roles r ON r.id = om.role_id
+WHERE om.organization_id = $1
+ORDER BY u.created_at DESC
 `
 
-func (q *Queries) ListRoles(ctx context.Context) ([]Role, error) {
-	rows, err := q.db.Query(ctx, listRoles)
+type ListOrganizationMembersByOrgRow struct {
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	UserID         uuid.UUID          `json:"user_id"`
+	RoleID         uuid.UUID          `json:"role_id"`
+	RoleName       string             `json:"role_name"`
+	FirstName      string             `json:"first_name"`
+	LastName       string             `json:"last_name"`
+	Email          string             `json:"email"`
+	Phone          string             `json:"phone"`
+	AvatarUrl      pgtype.Text        `json:"avatar_url"`
+	IsActive       bool               `json:"is_active"`
+	UserCreatedAt  pgtype.Timestamptz `json:"user_created_at"`
+}
+
+func (q *Queries) ListOrganizationMembersByOrg(ctx context.Context, organizationID uuid.UUID) ([]ListOrganizationMembersByOrgRow, error) {
+	rows, err := q.db.Query(ctx, listOrganizationMembersByOrg, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOrganizationMembersByOrgRow
+	for rows.Next() {
+		var i ListOrganizationMembersByOrgRow
+		if err := rows.Scan(
+			&i.OrganizationID,
+			&i.UserID,
+			&i.RoleID,
+			&i.RoleName,
+			&i.FirstName,
+			&i.LastName,
+			&i.Email,
+			&i.Phone,
+			&i.AvatarUrl,
+			&i.IsActive,
+			&i.UserCreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRoles = `-- name: ListRoles :many
+SELECT id, name, description, created_at, updated_at, organization_id FROM roles
+WHERE organization_id IS NULL
+   OR organization_id = $1::uuid
+ORDER BY (organization_id IS NOT NULL), name
+`
+
+// Built-in roles plus the caller's org roles.
+func (q *Queries) ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]Role, error) {
+	rows, err := q.db.Query(ctx, listRoles, organizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1879,6 +2146,7 @@ func (q *Queries) ListRoles(ctx context.Context) ([]Role, error) {
 			&i.Description,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OrganizationID,
 		); err != nil {
 			return nil, err
 		}
@@ -1998,21 +2266,15 @@ func (q *Queries) ListSubmissionsEnriched(ctx context.Context, arg ListSubmissio
 	return items, nil
 }
 
-const listUsers = `-- name: ListUsers :many
-SELECT id, first_name, last_name, email, password, phone, organization_id, role_id, avatar_url, is_active, email_verified, phone_verified, refresh_token, refresh_token_expires_at, created_at, updated_at, partner_id
-FROM users
-ORDER BY created_at DESC
-LIMIT $1
-OFFSET $2
+const listUsersByOrg = `-- name: ListUsersByOrg :many
+SELECT u.id, u.first_name, u.last_name, u.email, u.password, u.phone, u.organization_id, u.role_id, u.avatar_url, u.is_active, u.email_verified, u.phone_verified, u.refresh_token, u.refresh_token_expires_at, u.created_at, u.updated_at, u.partner_id FROM users u
+JOIN organization_members om ON om.user_id = u.id
+WHERE om.organization_id = $1
+ORDER BY u.created_at DESC
 `
 
-type ListUsersParams struct {
-	Limit  int32 `json:"limit"`
-	Offset int32 `json:"offset"`
-}
-
-func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error) {
-	rows, err := q.db.Query(ctx, listUsers, arg.Limit, arg.Offset)
+func (q *Queries) ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) ([]User, error) {
+	rows, err := q.db.Query(ctx, listUsersByOrg, organizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -2111,6 +2373,35 @@ WHERE id = $1
 func (q *Queries) RevokeRefreshToken(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, revokeRefreshToken, id)
 	return err
+}
+
+const unverifyUserEmail = `-- name: UnverifyUserEmail :one
+UPDATE users SET email_verified = false WHERE id = $1 RETURNING id, first_name, last_name, email, password, phone, organization_id, role_id, avatar_url, is_active, email_verified, phone_verified, refresh_token, refresh_token_expires_at, created_at, updated_at, partner_id
+`
+
+func (q *Queries) UnverifyUserEmail(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, unverifyUserEmail, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.FirstName,
+		&i.LastName,
+		&i.Email,
+		&i.Password,
+		&i.Phone,
+		&i.OrganizationID,
+		&i.RoleID,
+		&i.AvatarUrl,
+		&i.IsActive,
+		&i.EmailVerified,
+		&i.PhoneVerified,
+		&i.RefreshToken,
+		&i.RefreshTokenExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PartnerID,
+	)
+	return i, err
 }
 
 const updateAssignmentStatus = `-- name: UpdateAssignmentStatus :one
@@ -2321,7 +2612,7 @@ UPDATE form_templates SET
   category = $4,
   is_active = $5
 WHERE id = $1
-RETURNING id, title, description, category, is_active, created_at, updated_at
+RETURNING id, title, description, category, is_active, created_at, updated_at, organization_id
 `
 
 type UpdateFormTemplateParams struct {
@@ -2349,6 +2640,7 @@ func (q *Queries) UpdateFormTemplate(ctx context.Context, arg UpdateFormTemplate
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }
@@ -2399,6 +2691,33 @@ func (q *Queries) UpdateOrganization(ctx context.Context, arg UpdateOrganization
 		&i.PrimaryCustomerType,
 		&i.OwnerRole,
 		&i.IsActive,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateOrganizationMemberRole = `-- name: UpdateOrganizationMemberRole :one
+UPDATE organization_members SET
+  role_id = $3
+WHERE organization_id = $1 AND user_id = $2
+RETURNING id, organization_id, user_id, role_id, created_at, updated_at
+`
+
+type UpdateOrganizationMemberRoleParams struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	RoleID         uuid.UUID `json:"role_id"`
+}
+
+func (q *Queries) UpdateOrganizationMemberRole(ctx context.Context, arg UpdateOrganizationMemberRoleParams) (OrganizationMember, error) {
+	row := q.db.QueryRow(ctx, updateOrganizationMemberRole, arg.OrganizationID, arg.UserID, arg.RoleID)
+	var i OrganizationMember
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.UserID,
+		&i.RoleID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -2505,7 +2824,7 @@ const updateRole = `-- name: UpdateRole :one
 UPDATE roles SET
   name = $2,
   description = $3
-WHERE id = $1 RETURNING id, name, description, created_at, updated_at
+WHERE id = $1 RETURNING id, name, description, created_at, updated_at, organization_id
 `
 
 type UpdateRoleParams struct {
@@ -2523,6 +2842,7 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrganizationID,
 	)
 	return i, err
 }

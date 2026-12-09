@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -32,24 +33,15 @@ func (app *application) run(h http.Handler) error {
 	return http.ListenAndServe(app.config.Addr, h)
 }
 
-func corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Accept, Origin")
-		w.Header().Set("Access-Control-Max-Age", "86400")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 func (app *application) mount() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
-	r.Use(corsMiddleware)
+	r.Use(middleware.RealIP)
+	r.Use(appMiddleware.CORS(app.config.corsAllowedOrigins))
+
+	// Protect the public auth endpoints from credential stuffing and
+	// enumeration. 20 requests per minute per client IP.
+	authLimiter := appMiddleware.NewRateLimiter(20, time.Minute)
 
 	r.Get("/api/docs/*", httpSwagger.Handler(
 		httpSwagger.URL("/api/docs/doc.json"),
@@ -69,33 +61,36 @@ func (app *application) mount() http.Handler {
 	mailService := mail.NewService(app.config.mail, app.logger)
 
 	// Auth routes
-	authService := auth.NewService(repoQueries, app.config.jwtSecret, mailService)
+	authService := auth.NewService(repoQueries, app.config.jwtSecret, app.config.requireEmailVerified, mailService)
 	authHandler := auth.NewHandler(authService, app.validator)
 
 	r.Route("/api/auth", func(r chi.Router) {
-		r.Post("/signup", authHandler.Signup)
-		r.Post("/login", authHandler.Login)
-		r.Post("/refresh", authHandler.RefreshToken)
+		r.With(authLimiter.Middleware).Post("/signup", authHandler.Signup)
+		r.With(authLimiter.Middleware).Post("/login", authHandler.Login)
+		r.With(authLimiter.Middleware).Post("/refresh", authHandler.RefreshToken)
+		r.With(authMiddleware).Post("/logout", authHandler.Logout)
 		r.Get("/verify-email", authHandler.VerifyEmail)
-		r.Post("/forgot-password", authHandler.ForgotPassword)
-		r.Post("/reset-password", authHandler.ResetPassword)
+		r.With(authLimiter.Middleware).Post("/forgot-password", authHandler.ForgotPassword)
+		r.With(authLimiter.Middleware).Post("/reset-password", authHandler.ResetPassword)
 	})
 
-	// User routes
-	userService := users.NewService(repoQueries)
+	// User routes - all authenticated; authorization is enforced per-user and
+	// scoped to the caller's organization inside the service.
+	userService := users.NewService(app.db, repoQueries)
 	userHandler := users.NewHandler(userService, app.validator)
 
 	r.Route("/api/users", func(r chi.Router) {
+		r.Use(authMiddleware)
 		r.Post("/", userHandler.CreateUser)
 		r.Get("/", userHandler.GetAllUsers)
-		r.With(authMiddleware).Get("/me", userHandler.GetMe)
+		r.Get("/me", userHandler.GetMe)
 		r.Get("/{id}", userHandler.GetUser)
 		r.Put("/{id}", userHandler.UpdateUser)
 		r.Delete("/{id}", userHandler.DeleteUser)
 	})
 
 	// Organization routes
-	orgService := organizations.NewOrganizationService(repoQueries)
+	orgService := organizations.NewOrganizationService(app.db, repoQueries)
 	orgHandler := organizations.NewOrganizationHandler(orgService, app.validator)
 
 	r.Route("/api/organizations", func(r chi.Router) {
@@ -256,10 +251,12 @@ type application struct {
 }
 
 type config struct {
-	Addr      string
-	jwtSecret string
-	db        dbConfig
-	mail      mail.Config
+	Addr                 string
+	jwtSecret            string
+	requireEmailVerified bool
+	corsAllowedOrigins   []string
+	db                   dbConfig
+	mail                 mail.Config
 }
 
 type dbConfig struct {

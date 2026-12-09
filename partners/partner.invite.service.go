@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"preuvio/auth/jwt"
+	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 	"preuvio/mail"
 	"preuvio/utils"
@@ -70,19 +71,21 @@ func (s *inviteService) InviteUser(ctx context.Context, partnerID, invitedByUser
 		return InvitationResponse{}, err
 	}
 
-	// Partner users are external: never hand them an org-management role.
-	role, err := s.repo.GetRoleByID(ctx, roleUUID)
-	if err != nil {
-		return InvitationResponse{}, errors.New("unknown role")
-	}
-	if role.Name == "owner" || role.Name == "admin" {
-		return InvitationResponse{}, ErrRoleNotAssignable
-	}
-
-	// Verify the inviter belongs to the partner's organization
+	// Verify the inviter belongs to the partner's organization first, so we
+	// can validate the role against that tenant.
 	inviterOrg, err := s.repo.GetOrganizationByUserID(ctx, invitedByUUID)
 	if err != nil {
 		return InvitationResponse{}, errors.New("only organization members can invite partner users")
+	}
+
+	// Partner users are external: never hand them an org-management role or a
+	// role owned by another organization.
+	role, err := authz.ResolveAssignableRole(ctx, s.repo, roleUUID, inviterOrg.ID)
+	if err != nil {
+		return InvitationResponse{}, ErrRoleNotAssignable
+	}
+	if role.Name == "owner" || role.Name == "admin" {
+		return InvitationResponse{}, ErrRoleNotAssignable
 	}
 
 	partner, err := s.repo.GetPartnerById(ctx, partnerUUID)

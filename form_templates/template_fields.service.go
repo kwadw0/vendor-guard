@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 	"preuvio/utils"
 
@@ -17,10 +18,10 @@ var ErrTemplateFieldNotFound = errors.New("template field not found")
 var ErrDuplicateKey = errors.New("field key already exists in this template")
 
 type TemplateFieldService interface {
-	CreateField(ctx context.Context, templateID string, dto CreateTemplateFieldDto) (TemplateFieldResponse, error)
-	GetFieldsByTemplateID(ctx context.Context, templateID string) ([]TemplateFieldResponse, error)
-	UpdateField(ctx context.Context, fieldID string, dto UpdateTemplateFieldDto) (TemplateFieldResponse, error)
-	DeleteField(ctx context.Context, fieldID string) error
+	CreateField(ctx context.Context, templateID string, dto CreateTemplateFieldDto, userID string) (TemplateFieldResponse, error)
+	GetFieldsByTemplateID(ctx context.Context, templateID string, userID string) ([]TemplateFieldResponse, error)
+	UpdateField(ctx context.Context, fieldID string, dto UpdateTemplateFieldDto, userID string) (TemplateFieldResponse, error)
+	DeleteField(ctx context.Context, fieldID string, userID string) error
 }
 
 type templateFieldService struct {
@@ -34,7 +35,7 @@ func NewTemplateFieldService(queries *repo.Queries) TemplateFieldService {
 // Delegates to unified logic - kept for backward compatibility, DTOs remain distinct for Swagger clarity
 // but implementation is now single-source via shared mapper to avoid duplication.
 
-func (s *templateFieldService) CreateField(ctx context.Context, templateID string, dto CreateTemplateFieldDto) (TemplateFieldResponse, error) {
+func (s *templateFieldService) CreateField(ctx context.Context, templateID string, dto CreateTemplateFieldDto, userID string) (TemplateFieldResponse, error) {
 	templateUUID, err := uuid.Parse(templateID)
 	if err != nil {
 		return TemplateFieldResponse{}, err
@@ -43,8 +44,12 @@ func (s *templateFieldService) CreateField(ctx context.Context, templateID strin
 	if err != nil {
 		return TemplateFieldResponse{}, err
 	}
-	if _, err := s.repo.GetFormTemplateByID(ctx, templateUUID); err != nil {
+	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
 		return TemplateFieldResponse{}, ErrTemplateNotFound
+	}
+	if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
+		return TemplateFieldResponse{}, ErrAccessDenied
 	}
 	var validationJSON []byte
 	if dto.Validation != nil {
@@ -80,7 +85,7 @@ func (s *templateFieldService) CreateField(ctx context.Context, templateID strin
 			SectionID: sectionUUID, FieldType: dto.FieldType, Label: dto.Label, Key: key,
 			Description: pgtype.Text{String: dto.Description, Valid: dto.Description != ""},
 			Placeholder: pgtype.Text{String: dto.Placeholder, Valid: dto.Placeholder != ""},
-			IsRequired: dto.IsRequired, SortOrder: int32(dto.SortOrder),
+			IsRequired:  dto.IsRequired, SortOrder: int32(dto.SortOrder),
 			Validation: validationJSON, Options: optionsJSON,
 		})
 		if err == nil {
@@ -97,10 +102,17 @@ func (s *templateFieldService) CreateField(ctx context.Context, templateID strin
 	return mapTemplateFieldToResponse(field), nil
 }
 
-func (s *templateFieldService) GetFieldsByTemplateID(ctx context.Context, templateID string) ([]TemplateFieldResponse, error) {
+func (s *templateFieldService) GetFieldsByTemplateID(ctx context.Context, templateID string, userID string) ([]TemplateFieldResponse, error) {
 	templateUUID, err := uuid.Parse(templateID)
 	if err != nil {
 		return nil, err
+	}
+	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
+		return nil, ErrTemplateNotFound
+	}
+	if !authz.CanViewTemplate(ctx, s.repo, userID, template) {
+		return nil, ErrAccessDenied
 	}
 	fields, err := s.repo.GetTemplateFieldsByTemplateID(ctx, pgtype.UUID{Bytes: templateUUID, Valid: true})
 	if err != nil {
@@ -113,7 +125,7 @@ func (s *templateFieldService) GetFieldsByTemplateID(ctx context.Context, templa
 	return response, nil
 }
 
-func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, dto UpdateTemplateFieldDto) (TemplateFieldResponse, error) {
+func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, dto UpdateTemplateFieldDto, userID string) (TemplateFieldResponse, error) {
 	fieldUUID, err := uuid.Parse(fieldID)
 	if err != nil {
 		return TemplateFieldResponse{}, err
@@ -124,6 +136,13 @@ func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, 
 	}
 	if !field.TemplateID.Valid {
 		return TemplateFieldResponse{}, ErrTemplateFieldNotFound
+	}
+	template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(field.TemplateID.Bytes))
+	if err != nil {
+		return TemplateFieldResponse{}, ErrTemplateNotFound
+	}
+	if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
+		return TemplateFieldResponse{}, ErrAccessDenied
 	}
 	var validationJSON []byte
 	if dto.Validation != nil {
@@ -144,7 +163,7 @@ func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, 
 		ID: fieldUUID, FieldType: dto.FieldType, Label: dto.Label,
 		Description: pgtype.Text{String: dto.Description, Valid: dto.Description != ""},
 		Placeholder: pgtype.Text{String: dto.Placeholder, Valid: dto.Placeholder != ""},
-		IsRequired: dto.IsRequired, SortOrder: int32(dto.SortOrder),
+		IsRequired:  dto.IsRequired, SortOrder: int32(dto.SortOrder),
 		Validation: validationJSON, Options: optionsJSON,
 	})
 	if err != nil {
@@ -153,7 +172,7 @@ func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, 
 	return mapTemplateFieldToResponse(updated), nil
 }
 
-func (s *templateFieldService) DeleteField(ctx context.Context, fieldID string) error {
+func (s *templateFieldService) DeleteField(ctx context.Context, fieldID string, userID string) error {
 	fieldUUID, err := uuid.Parse(fieldID)
 	if err != nil {
 		return err
@@ -164,6 +183,13 @@ func (s *templateFieldService) DeleteField(ctx context.Context, fieldID string) 
 	}
 	if !field.TemplateID.Valid {
 		return ErrTemplateFieldNotFound
+	}
+	template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(field.TemplateID.Bytes))
+	if err != nil {
+		return ErrTemplateNotFound
+	}
+	if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
+		return ErrAccessDenied
 	}
 	return s.repo.DeleteFormField(ctx, fieldUUID)
 }

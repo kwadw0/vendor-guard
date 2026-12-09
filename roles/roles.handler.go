@@ -56,8 +56,10 @@ func (h *roleHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 	role, err := h.service.CreateRole(r.Context(), dto, userID)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrForbidden):
+		case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotOrgMember):
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrReservedName):
+			utils.ErrorJSON(w, http.StatusBadRequest, err, "RESERVED_ROLE_NAME")
 		case errors.Is(err, ErrRoleExists):
 			utils.ErrorJSON(w, http.StatusConflict, err, "ROLE_EXISTS")
 		default:
@@ -162,6 +164,8 @@ func (h *roleHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
 		case errors.Is(err, ErrRoleNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "ROLE_NOT_FOUND")
+		case errors.Is(err, ErrReservedName):
+			utils.ErrorJSON(w, http.StatusBadRequest, err, "RESERVED_ROLE_NAME")
 		case errors.Is(err, ErrRoleExists):
 			utils.ErrorJSON(w, http.StatusConflict, err, "ROLE_EXISTS")
 		default:
@@ -193,6 +197,8 @@ func (h *roleHandler) DeleteRole(w http.ResponseWriter, r *http.Request) {
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
 		case errors.Is(err, ErrRoleNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "ROLE_NOT_FOUND")
+		case errors.Is(err, ErrRoleInUse):
+			utils.ErrorJSON(w, http.StatusConflict, err, "ROLE_IN_USE")
 		default:
 			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}

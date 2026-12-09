@@ -56,8 +56,12 @@ func (h *formTemplateHandler) CreateTemplate(w http.ResponseWriter, r *http.Requ
 		utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
 		return
 	}
-	template, err := h.service.CreateTemplate(r.Context(), dto)
+	template, err := h.service.CreateTemplate(r.Context(), dto, middleware.GetUserID(r))
 	if err != nil {
+		if errors.Is(err, ErrAccessDenied) {
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+			return
+		}
 		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
@@ -77,10 +81,14 @@ func (h *formTemplateHandler) CreateTemplate(w http.ResponseWriter, r *http.Requ
 //	@Router			/api/templates/{id} [get]
 func (h *formTemplateHandler) GetTemplateByID(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	template, err := h.service.GetTemplateByID(r.Context(), id)
+	template, err := h.service.GetTemplateByID(r.Context(), id, middleware.GetUserID(r))
 	if err != nil {
 		if errors.Is(err, ErrTemplateNotFound) {
 			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
+			return
+		}
+		if errors.Is(err, ErrAccessDenied) {
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
 			return
 		}
 		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
@@ -102,7 +110,7 @@ func (h *formTemplateHandler) GetTemplateByID(w http.ResponseWriter, r *http.Req
 //	@Security		BearerAuth
 //	@Router			/api/templates [get]
 func (h *formTemplateHandler) GetAllTemplates(w http.ResponseWriter, r *http.Request) {
-	templates, err := h.service.GetAllTemplates(r.Context())
+	templates, err := h.service.GetAllTemplates(r.Context(), middleware.GetUserID(r))
 	if err != nil {
 		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
@@ -137,13 +145,16 @@ func (h *formTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Requ
 		utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
 		return
 	}
-	template, err := h.service.UpdateTemplate(r.Context(), id, dto)
+	template, err := h.service.UpdateTemplate(r.Context(), id, dto, middleware.GetUserID(r))
 	if err != nil {
-		if errors.Is(err, ErrTemplateNotFound) {
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
-			return
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Template updated successfully", template)
@@ -162,8 +173,15 @@ func (h *formTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Requ
 //	@Router			/api/templates/{id} [delete]
 func (h *formTemplateHandler) DeleteTemplate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := h.service.DeleteTemplate(r.Context(), id); err != nil {
-		utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
+	if err := h.service.DeleteTemplate(r.Context(), id, middleware.GetUserID(r)); err != nil {
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Template deleted successfully", nil)
@@ -225,13 +243,16 @@ func (h *formTemplateHandler) CloneTemplateToForm(w http.ResponseWriter, r *http
 //	@Router			/api/templates/{id}/detail [get]
 func (h *formTemplateHandler) GetTemplateDetail(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	detail, err := h.service.GetTemplateDetail(r.Context(), id)
+	detail, err := h.service.GetTemplateDetail(r.Context(), id, middleware.GetUserID(r))
 	if err != nil {
-		if errors.Is(err, ErrTemplateNotFound) {
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
-			return
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Template detail retrieved successfully", detail)

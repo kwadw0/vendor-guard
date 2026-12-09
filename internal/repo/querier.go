@@ -17,6 +17,9 @@ type Querier interface {
 	// ============================================================
 	AssignFormToPartner(ctx context.Context, arg AssignFormToPartnerParams) (FormAssignment, error)
 	CloneTemplateToForm(ctx context.Context, arg CloneTemplateToFormParams) (Form, error)
+	CountOrganizationMembersByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
+	CountPartnerInvitationsByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
+	CountUsersByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
 	CreateEmailVerificationToken(ctx context.Context, arg CreateEmailVerificationTokenParams) (EmailVerificationToken, error)
 	// ============================================================
 	// FORMS
@@ -39,6 +42,10 @@ type Querier interface {
 	// ============================================================
 	CreateFormTemplate(ctx context.Context, arg CreateFormTemplateParams) (FormTemplate, error)
 	CreateOrganization(ctx context.Context, arg CreateOrganizationParams) (Organization, error)
+	// ============================================================
+	// ORGANIZATION MEMBERS
+	// ============================================================
+	CreateOrganizationMember(ctx context.Context, arg CreateOrganizationMemberParams) (OrganizationMember, error)
 	CreatePartnerInvitation(ctx context.Context, arg CreatePartnerInvitationParams) (PartnerInvitation, error)
 	CreatePartners(ctx context.Context, arg CreatePartnersParams) (Partner, error)
 	CreatePasswordResetToken(ctx context.Context, arg CreatePasswordResetTokenParams) (PasswordResetToken, error)
@@ -54,12 +61,14 @@ type Querier interface {
 	DeleteFormSection(ctx context.Context, id uuid.UUID) error
 	DeleteFormTemplate(ctx context.Context, id uuid.UUID) error
 	DeleteOrganization(ctx context.Context, id uuid.UUID) error
+	DeleteOrganizationMember(ctx context.Context, arg DeleteOrganizationMemberParams) error
 	DeletePartner(ctx context.Context, id uuid.UUID) error
 	DeletePasswordResetByToken(ctx context.Context, token string) error
 	DeleteRole(ctx context.Context, id uuid.UUID) (Role, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) error
 	ExpireSupersededPartnerInvitations(ctx context.Context, arg ExpireSupersededPartnerInvitationsParams) error
-	GetAllFormTemplates(ctx context.Context) ([]FormTemplate, error)
+	// Platform library (organization_id IS NULL) plus the caller's org templates.
+	GetAllFormTemplates(ctx context.Context, organizationID pgtype.UUID) ([]FormTemplate, error)
 	GetAllOrganizations(ctx context.Context) ([]Organization, error)
 	GetAllPartners(ctx context.Context) ([]Partner, error)
 	GetAssignmentsByFormID(ctx context.Context, arg GetAssignmentsByFormIDParams) ([]GetAssignmentsByFormIDRow, error)
@@ -78,7 +87,10 @@ type Querier interface {
 	GetFormsByOrg(ctx context.Context, organizationID uuid.UUID) ([]Form, error)
 	GetLiveAssignment(ctx context.Context, arg GetLiveAssignmentParams) (FormAssignment, error)
 	GetOrganizationById(ctx context.Context, id uuid.UUID) (Organization, error)
+	// Membership table is the source of truth for tenant scoping.
 	GetOrganizationByUserID(ctx context.Context, dollar_1 uuid.UUID) (Organization, error)
+	GetOrganizationMember(ctx context.Context, arg GetOrganizationMemberParams) (GetOrganizationMemberRow, error)
+	GetOrganizationMembershipByUserID(ctx context.Context, userID uuid.UUID) (GetOrganizationMembershipByUserIDRow, error)
 	GetPartnerById(ctx context.Context, id uuid.UUID) (Partner, error)
 	GetPartnerByUserID(ctx context.Context, dollar_1 uuid.UUID) (Partner, error)
 	GetPartnerInvitationByToken(ctx context.Context, token string) (PartnerInvitation, error)
@@ -86,19 +98,24 @@ type Querier interface {
 	GetPartnersByOrg(ctx context.Context, organizationID uuid.UUID) ([]Partner, error)
 	GetPasswordResetByToken(ctx context.Context, token string) (PasswordResetToken, error)
 	GetRoleByID(ctx context.Context, id uuid.UUID) (Role, error)
+	// Built-in platform role lookup (organization_id IS NULL).
 	GetRoleByName(ctx context.Context, name string) (Role, error)
+	GetRoleByNameAndOrg(ctx context.Context, arg GetRoleByNameAndOrgParams) (Role, error)
 	GetSubmissionEnrichedByID(ctx context.Context, id uuid.UUID) (GetSubmissionEnrichedByIDRow, error)
 	GetTemplateFieldsByTemplateID(ctx context.Context, templateID pgtype.UUID) ([]FormField, error)
 	GetTemplateSectionsByTemplateID(ctx context.Context, templateID pgtype.UUID) ([]FormSection, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByRefreshToken(ctx context.Context, refreshToken pgtype.Text) (User, error)
-	ListRoles(ctx context.Context) ([]Role, error)
+	ListOrganizationMembersByOrg(ctx context.Context, organizationID uuid.UUID) ([]ListOrganizationMembersByOrgRow, error)
+	// Built-in roles plus the caller's org roles.
+	ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]Role, error)
 	ListSubmissionsEnriched(ctx context.Context, arg ListSubmissionsEnrichedParams) ([]ListSubmissionsEnrichedRow, error)
-	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
+	ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) ([]User, error)
 	MarkPasswordResetUsed(ctx context.Context, id uuid.UUID) (PasswordResetToken, error)
 	ReviewFormSubmission(ctx context.Context, arg ReviewFormSubmissionParams) (FormSubmission, error)
 	RevokeRefreshToken(ctx context.Context, id uuid.UUID) error
+	UnverifyUserEmail(ctx context.Context, id uuid.UUID) (User, error)
 	UpdateAssignmentStatus(ctx context.Context, arg UpdateAssignmentStatusParams) (FormAssignment, error)
 	UpdateForm(ctx context.Context, arg UpdateFormParams) (Form, error)
 	UpdateFormField(ctx context.Context, arg UpdateFormFieldParams) (FormField, error)
@@ -106,6 +123,7 @@ type Querier interface {
 	UpdateFormSubmission(ctx context.Context, arg UpdateFormSubmissionParams) (FormSubmission, error)
 	UpdateFormTemplate(ctx context.Context, arg UpdateFormTemplateParams) (FormTemplate, error)
 	UpdateOrganization(ctx context.Context, arg UpdateOrganizationParams) (Organization, error)
+	UpdateOrganizationMemberRole(ctx context.Context, arg UpdateOrganizationMemberRoleParams) (OrganizationMember, error)
 	UpdatePartner(ctx context.Context, arg UpdatePartnerParams) (Partner, error)
 	UpdatePartnerInvitationStatus(ctx context.Context, arg UpdatePartnerInvitationStatusParams) (PartnerInvitation, error)
 	UpdatePartnerStatus(ctx context.Context, arg UpdatePartnerStatusParams) (Partner, error)

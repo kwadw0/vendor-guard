@@ -28,6 +28,8 @@ type UserResponseDto struct {
 	RoleID         string `json:"role_id"`
 	OrganizationID string `json:"organization_id"`
 	AvatarURL      string `json:"avatar_url"`
+	IsActive       bool   `json:"is_active"`
+	EmailVerified  bool   `json:"email_verified"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
 	AccessToken    string `json:"access_token"`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -18,9 +19,9 @@ var ErrFormNotFound = errors.New("form not found")
 
 type SectionService interface {
 	CreateFormSection(ctx context.Context, formID string, dto CreateSectionDto, userID string) (SectionResponse, error)
-	CreateTemplateSection(ctx context.Context, templateID string, dto CreateSectionDto) (SectionResponse, error)
+	CreateTemplateSection(ctx context.Context, templateID string, dto CreateSectionDto, userID string) (SectionResponse, error)
 	GetFormSections(ctx context.Context, formID string, userID string) ([]SectionResponse, error)
-	GetTemplateSections(ctx context.Context, templateID string) ([]SectionResponse, error)
+	GetTemplateSections(ctx context.Context, templateID string, userID string) ([]SectionResponse, error)
 	UpdateSection(ctx context.Context, sectionID string, dto UpdateSectionDto, userID string) (SectionResponse, error)
 	DeleteSection(ctx context.Context, sectionID string, userID string) error
 }
@@ -69,13 +70,17 @@ func (s *sectionService) CreateFormSection(ctx context.Context, formID string, d
 	return mapSectionToResponse(section), nil
 }
 
-func (s *sectionService) CreateTemplateSection(ctx context.Context, templateID string, dto CreateSectionDto) (SectionResponse, error) {
+func (s *sectionService) CreateTemplateSection(ctx context.Context, templateID string, dto CreateSectionDto, userID string) (SectionResponse, error) {
 	templateUUID, err := uuid.Parse(templateID)
 	if err != nil {
 		return SectionResponse{}, err
 	}
-	if _, err := s.repo.GetFormTemplateByID(ctx, templateUUID); err != nil {
+	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
 		return SectionResponse{}, ErrTemplateNotFound
+	}
+	if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
+		return SectionResponse{}, ErrAccessDenied
 	}
 	section, err := s.repo.CreateFormSection(ctx, repo.CreateFormSectionParams{
 		FormID:     pgtype.UUID{Valid: false},
@@ -124,13 +129,17 @@ func (s *sectionService) GetFormSections(ctx context.Context, formID string, use
 	return resp, nil
 }
 
-func (s *sectionService) GetTemplateSections(ctx context.Context, templateID string) ([]SectionResponse, error) {
+func (s *sectionService) GetTemplateSections(ctx context.Context, templateID string, userID string) ([]SectionResponse, error) {
 	templateUUID, err := uuid.Parse(templateID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.repo.GetFormTemplateByID(ctx, templateUUID); err != nil {
+	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
 		return nil, ErrTemplateNotFound
+	}
+	if !authz.CanViewTemplate(ctx, s.repo, userID, template) {
+		return nil, ErrAccessDenied
 	}
 	sections, err := s.repo.GetTemplateSectionsByTemplateID(ctx, pgtype.UUID{Bytes: templateUUID, Valid: true})
 	if err != nil {
@@ -152,24 +161,33 @@ func (s *sectionService) UpdateSection(ctx context.Context, sectionID string, dt
 	if err != nil {
 		return SectionResponse{}, ErrSectionNotFound
 	}
-	// If it's a form section, verify ownership
-	if section.FormID.Valid {
-		if userID != "" {
-			userUUID, err := uuid.Parse(userID)
-			if err != nil {
-				return SectionResponse{}, err
-			}
-			org, err := s.repo.GetOrganizationByUserID(ctx, userUUID)
-			if err != nil {
-				return SectionResponse{}, ErrAccessDenied
-			}
-			form, err := s.repo.GetFormByID(ctx, uuid.UUID(section.FormID.Bytes))
-			if err != nil || form.OrganizationID != org.ID {
-				return SectionResponse{}, ErrAccessDenied
-			}
+	// Form sections require membership of the owning org; template sections
+	// require an owner/admin of the org that owns the template.
+	switch {
+	case section.FormID.Valid:
+		userUUID, err := uuid.Parse(userID)
+		if err != nil {
+			return SectionResponse{}, ErrAccessDenied
 		}
+		org, err := s.repo.GetOrganizationByUserID(ctx, userUUID)
+		if err != nil {
+			return SectionResponse{}, ErrAccessDenied
+		}
+		form, err := s.repo.GetFormByID(ctx, uuid.UUID(section.FormID.Bytes))
+		if err != nil || form.OrganizationID != org.ID {
+			return SectionResponse{}, ErrAccessDenied
+		}
+	case section.TemplateID.Valid:
+		template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(section.TemplateID.Bytes))
+		if err != nil {
+			return SectionResponse{}, ErrTemplateNotFound
+		}
+		if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
+			return SectionResponse{}, ErrAccessDenied
+		}
+	default:
+		return SectionResponse{}, ErrAccessDenied
 	}
-	// Template sections are global - no org check for now (any authenticated user can edit)
 	updated, err := s.repo.UpdateFormSection(ctx, repo.UpdateFormSectionParams{
 		ID:    sectionUUID,
 		Title: dto.Title,
@@ -194,21 +212,30 @@ func (s *sectionService) DeleteSection(ctx context.Context, sectionID string, us
 	if err != nil {
 		return ErrSectionNotFound
 	}
-	if section.FormID.Valid {
-		if userID != "" {
-			userUUID, err := uuid.Parse(userID)
-			if err != nil {
-				return err
-			}
-			org, err := s.repo.GetOrganizationByUserID(ctx, userUUID)
-			if err != nil {
-				return ErrAccessDenied
-			}
-			form, err := s.repo.GetFormByID(ctx, uuid.UUID(section.FormID.Bytes))
-			if err != nil || form.OrganizationID != org.ID {
-				return ErrAccessDenied
-			}
+	switch {
+	case section.FormID.Valid:
+		userUUID, err := uuid.Parse(userID)
+		if err != nil {
+			return ErrAccessDenied
 		}
+		org, err := s.repo.GetOrganizationByUserID(ctx, userUUID)
+		if err != nil {
+			return ErrAccessDenied
+		}
+		form, err := s.repo.GetFormByID(ctx, uuid.UUID(section.FormID.Bytes))
+		if err != nil || form.OrganizationID != org.ID {
+			return ErrAccessDenied
+		}
+	case section.TemplateID.Valid:
+		template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(section.TemplateID.Bytes))
+		if err != nil {
+			return ErrTemplateNotFound
+		}
+		if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
+			return ErrAccessDenied
+		}
+	default:
+		return ErrAccessDenied
 	}
 	return s.repo.DeleteFormSection(ctx, sectionUUID)
 }

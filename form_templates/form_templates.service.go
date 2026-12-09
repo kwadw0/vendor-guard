@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -17,13 +18,13 @@ var ErrTemplateNotFound = errors.New("template not found")
 var ErrAccessDenied = errors.New("access denied")
 
 type FormTemplateService interface {
-	CreateTemplate(ctx context.Context, dto CreateFormTemplateDto) (FormTemplateResponse, error)
-	GetTemplateByID(ctx context.Context, id string) (FormTemplateResponse, error)
-	GetAllTemplates(ctx context.Context) ([]FormTemplateResponse, error)
-	UpdateTemplate(ctx context.Context, id string, dto UpdateFormTemplateDto) (FormTemplateResponse, error)
-	DeleteTemplate(ctx context.Context, id string) error
+	CreateTemplate(ctx context.Context, dto CreateFormTemplateDto, userID string) (FormTemplateResponse, error)
+	GetTemplateByID(ctx context.Context, id string, userID string) (FormTemplateResponse, error)
+	GetAllTemplates(ctx context.Context, userID string) ([]FormTemplateResponse, error)
+	UpdateTemplate(ctx context.Context, id string, dto UpdateFormTemplateDto, userID string) (FormTemplateResponse, error)
+	DeleteTemplate(ctx context.Context, id string, userID string) error
 	CloneTemplateToForm(ctx context.Context, templateID string, dto CloneTemplateDto, userID string) (CloneFormResponse, error)
-	GetTemplateDetail(ctx context.Context, id string) (TemplateDetailResponse, error)
+	GetTemplateDetail(ctx context.Context, id string, userID string) (TemplateDetailResponse, error)
 }
 
 type formTemplateService struct {
@@ -39,7 +40,12 @@ func NewServiceWithPool(pool *pgxpool.Pool, queries *repo.Queries) FormTemplateS
 	return &formTemplateService{repo: queries, pool: pool}
 }
 
-func (s *formTemplateService) CreateTemplate(ctx context.Context, dto CreateFormTemplateDto) (FormTemplateResponse, error) {
+func (s *formTemplateService) CreateTemplate(ctx context.Context, dto CreateFormTemplateDto, userID string) (FormTemplateResponse, error) {
+	membership, err := authz.RequireAdmin(ctx, s.repo, userID)
+	if err != nil {
+		return FormTemplateResponse{}, mapAuthz(err)
+	}
+
 	template, err := s.repo.CreateFormTemplate(ctx, repo.CreateFormTemplateParams{
 		Title: dto.Title,
 		Description: pgtype.Text{
@@ -50,6 +56,7 @@ func (s *formTemplateService) CreateTemplate(ctx context.Context, dto CreateForm
 			String: dto.Category,
 			Valid:  dto.Category != "",
 		},
+		OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
 	})
 	if err != nil {
 		return FormTemplateResponse{}, err
@@ -57,20 +64,23 @@ func (s *formTemplateService) CreateTemplate(ctx context.Context, dto CreateForm
 	return mapTemplateToResponse(template), nil
 }
 
-func (s *formTemplateService) GetTemplateByID(ctx context.Context, id string) (FormTemplateResponse, error) {
+func (s *formTemplateService) GetTemplateByID(ctx context.Context, id string, userID string) (FormTemplateResponse, error) {
 	templateUUID, err := uuid.Parse(id)
 	if err != nil {
-		return FormTemplateResponse{}, err
+		return FormTemplateResponse{}, ErrTemplateNotFound
 	}
 	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
 	if err != nil {
 		return FormTemplateResponse{}, ErrTemplateNotFound
 	}
+	if !s.templateVisible(ctx, template, userID) {
+		return FormTemplateResponse{}, ErrAccessDenied
+	}
 	return mapTemplateToResponse(template), nil
 }
 
-func (s *formTemplateService) GetAllTemplates(ctx context.Context) ([]FormTemplateResponse, error) {
-	templates, err := s.repo.GetAllFormTemplates(ctx)
+func (s *formTemplateService) GetAllTemplates(ctx context.Context, userID string) ([]FormTemplateResponse, error) {
+	templates, err := s.repo.GetAllFormTemplates(ctx, s.visibleOrgID(ctx, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -81,13 +91,21 @@ func (s *formTemplateService) GetAllTemplates(ctx context.Context) ([]FormTempla
 	return response, nil
 }
 
-func (s *formTemplateService) UpdateTemplate(ctx context.Context, id string, dto UpdateFormTemplateDto) (FormTemplateResponse, error) {
+func (s *formTemplateService) UpdateTemplate(ctx context.Context, id string, dto UpdateFormTemplateDto, userID string) (FormTemplateResponse, error) {
 	templateUUID, err := uuid.Parse(id)
 	if err != nil {
+		return FormTemplateResponse{}, ErrTemplateNotFound
+	}
+	existing, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
+		return FormTemplateResponse{}, ErrTemplateNotFound
+	}
+	if err := s.requireOwnedAdmin(ctx, existing, userID); err != nil {
 		return FormTemplateResponse{}, err
 	}
+
 	template, err := s.repo.UpdateFormTemplate(ctx, repo.UpdateFormTemplateParams{
-		ID: templateUUID,
+		ID:    templateUUID,
 		Title: dto.Title,
 		Description: pgtype.Text{
 			String: dto.Description,
@@ -105,9 +123,16 @@ func (s *formTemplateService) UpdateTemplate(ctx context.Context, id string, dto
 	return mapTemplateToResponse(template), nil
 }
 
-func (s *formTemplateService) DeleteTemplate(ctx context.Context, id string) error {
+func (s *formTemplateService) DeleteTemplate(ctx context.Context, id string, userID string) error {
 	templateUUID, err := uuid.Parse(id)
 	if err != nil {
+		return ErrTemplateNotFound
+	}
+	existing, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
+		return ErrTemplateNotFound
+	}
+	if err := s.requireOwnedAdmin(ctx, existing, userID); err != nil {
 		return err
 	}
 	return s.repo.DeleteFormTemplate(ctx, templateUUID)
@@ -129,9 +154,14 @@ func (s *formTemplateService) CloneTemplateToForm(ctx context.Context, templateI
 		return CloneFormResponse{}, err
 	}
 
-	// Verify template exists
-	if _, err := s.repo.GetFormTemplateByID(ctx, templateUUID); err != nil {
+	// Verify template exists and is visible to the caller (platform library
+	// or the caller's own organization).
+	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	if err != nil {
 		return CloneFormResponse{}, ErrTemplateNotFound
+	}
+	if !s.templateVisible(ctx, template, userID) {
+		return CloneFormResponse{}, ErrAccessDenied
 	}
 
 	// Transactional deep-copy: form + sections + fields atomically
@@ -214,14 +244,17 @@ func (s *formTemplateService) CloneTemplateToForm(ctx context.Context, templateI
 	return mapFormToCloneResponse(form), nil
 }
 
-func (s *formTemplateService) GetTemplateDetail(ctx context.Context, id string) (TemplateDetailResponse, error) {
+func (s *formTemplateService) GetTemplateDetail(ctx context.Context, id string, userID string) (TemplateDetailResponse, error) {
 	templateUUID, err := uuid.Parse(id)
 	if err != nil {
-		return TemplateDetailResponse{}, err
+		return TemplateDetailResponse{}, ErrTemplateNotFound
 	}
 	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
 	if err != nil {
 		return TemplateDetailResponse{}, ErrTemplateNotFound
+	}
+	if !s.templateVisible(ctx, template, userID) {
+		return TemplateDetailResponse{}, ErrAccessDenied
 	}
 	sections, err := s.repo.GetTemplateSectionsByTemplateID(ctx, pgtype.UUID{Bytes: templateUUID, Valid: true})
 	if err != nil {
@@ -325,4 +358,38 @@ func mapFormToCloneResponse(f repo.Form) CloneFormResponse {
 		CreatedAt:      f.CreatedAt.Time.Format(time.RFC3339),
 		UpdatedAt:      f.UpdatedAt.Time.Format(time.RFC3339),
 	}
+}
+
+// visibleOrgID returns the caller's org as a filter value. Users without an
+// organization (partner users) only see the platform library.
+func (s *formTemplateService) visibleOrgID(ctx context.Context, userID string) pgtype.UUID {
+	membership, err := authz.GetMembership(ctx, s.repo, userID)
+	if err != nil {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: membership.OrganizationID, Valid: true}
+}
+
+// templateVisible allows the platform library (organization_id IS NULL) and
+// templates owned by the caller's organization.
+func (s *formTemplateService) templateVisible(ctx context.Context, t repo.FormTemplate, userID string) bool {
+	return authz.CanViewTemplate(ctx, s.repo, userID, t)
+}
+
+// requireOwnedAdmin rejects writes to the platform library and to other
+// tenants' templates. Custom templates are managed by org owners/admins only.
+func (s *formTemplateService) requireOwnedAdmin(ctx context.Context, t repo.FormTemplate, userID string) error {
+	if err := authz.RequireManageTemplate(ctx, s.repo, userID, t); err != nil {
+		return ErrAccessDenied
+	}
+	return nil
+}
+
+func mapAuthz(err error) error {
+	if errors.Is(err, authz.ErrNotMember) ||
+		errors.Is(err, authz.ErrAdminRequired) ||
+		errors.Is(err, authz.ErrOwnerRequired) {
+		return ErrAccessDenied
+	}
+	return err
 }

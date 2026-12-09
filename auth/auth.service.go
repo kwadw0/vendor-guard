@@ -23,25 +23,29 @@ var (
 	ErrInvalidRefreshToken = errors.New("invalid or expired refresh token")
 	ErrInvalidVerifyToken  = errors.New("invalid or expired verification token")
 	ErrInvalidResetToken   = errors.New("invalid or expired reset token")
+	ErrAccountDisabled     = errors.New("account is disabled")
+	ErrEmailNotVerified    = errors.New("email is not verified")
 )
 
 type AuthService interface {
 	Signup(ctx context.Context, dto SignupDto) (*TokenResponseDto, error)
 	Login(ctx context.Context, dto LoginDto) (*TokenResponseDto, error)
 	RefreshToken(ctx context.Context, dto RefreshTokenDto) (*TokenResponseDto, error)
+	Logout(ctx context.Context, userID string) error
 	VerifyEmail(ctx context.Context, token string) error
 	ForgotPassword(ctx context.Context, dto ForgotPasswordDto) error
 	ResetPassword(ctx context.Context, dto ResetPasswordDto) error
 }
 
 type authService struct {
-	repo      *repo.Queries
-	jwtSecret string
-	mailer    mail.Mailer
+	repo                 *repo.Queries
+	jwtSecret            string
+	requireEmailVerified bool
+	mailer               mail.Mailer
 }
 
-func NewService(repo *repo.Queries, secret string, mailers ...mail.Mailer) AuthService {
-	s := &authService{repo: repo, jwtSecret: secret}
+func NewService(repo *repo.Queries, secret string, requireEmailVerified bool, mailers ...mail.Mailer) AuthService {
+	s := &authService{repo: repo, jwtSecret: secret, requireEmailVerified: requireEmailVerified}
 	if len(mailers) > 0 {
 		s.mailer = mailers[0]
 	}
@@ -188,8 +192,16 @@ func (s *authService) Login(ctx context.Context, dto LoginDto) (*TokenResponseDt
 		return nil, ErrInvalidCredentials
 	}
 
+	if !user.IsActive {
+		return nil, ErrAccountDisabled
+	}
+
 	if err := utils.VerifyPassword(user.Password, dto.Password); err != nil {
 		return nil, ErrInvalidCredentials
+	}
+
+	if s.requireEmailVerified && !user.EmailVerified {
+		return nil, ErrEmailNotVerified
 	}
 
 	return s.generateAndSaveTokens(ctx, user.ID.String(), user.RoleID.String())
@@ -209,8 +221,22 @@ func (s *authService) RefreshToken(ctx context.Context, dto RefreshTokenDto) (*T
 	if user.ID.String() != userID {
 		return nil, ErrInvalidRefreshToken
 	}
+	if !user.IsActive {
+		return nil, ErrAccountDisabled
+	}
 
+	// Rotation: generateAndSaveTokens overwrites the stored refresh token, so
+	// the token just used can never be replayed.
 	return s.generateAndSaveTokens(ctx, user.ID.String(), user.RoleID.String())
+}
+
+// Logout revokes the caller's refresh token. Access tokens expire on their own.
+func (s *authService) Logout(ctx context.Context, userID string) error {
+	id, err := uuid.Parse(userID)
+	if err != nil {
+		return ErrInvalidCredentials
+	}
+	return s.repo.RevokeRefreshToken(ctx, id)
 }
 
 func (s *authService) generateAndSaveTokens(ctx context.Context, userID, roleID string) (*TokenResponseDto, error) {

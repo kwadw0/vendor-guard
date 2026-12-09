@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,7 +42,11 @@ func main() {
 
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" {
-		jwtSecret = "supersecret_default_key"
+		Logger.Error("JWT_SECRET is required; refusing to start with an insecure default")
+		os.Exit(1)
+	}
+	if len(jwtSecret) < 32 {
+		Logger.Warn("JWT_SECRET should be at least 32 characters")
 	}
 
 	mailCfg := mail.LoadConfig()
@@ -49,13 +55,20 @@ func main() {
 		mailCfg.Host = ""
 	}
 
+	corsAllowedOrigins := splitCSV(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if len(corsAllowedOrigins) == 0 {
+		corsAllowedOrigins = []string{"http://localhost:3000", "http://localhost:5173", "http://localhost:8000"}
+	}
+
 	cfg := config{
 		Addr: ":" + os.Getenv("PORT"),
 		db: dbConfig{
 			DSN: os.Getenv("DATABASE_URL"),
 		},
-		jwtSecret: jwtSecret,
-		mail:      mailCfg,
+		jwtSecret:            jwtSecret,
+		requireEmailVerified: parseBool(os.Getenv("REQUIRE_EMAIL_VERIFIED")),
+		corsAllowedOrigins:   corsAllowedOrigins,
+		mail:                 mailCfg,
 	}
 
 	conn, err := pgxpool.New(context.Background(), cfg.db.DSN)
@@ -77,4 +90,26 @@ func main() {
 		os.Exit(1)
 	}
 
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func parseBool(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.ParseBool(raw)
+	return err == nil && v
 }

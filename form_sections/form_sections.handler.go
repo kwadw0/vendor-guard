@@ -96,13 +96,16 @@ func (h *sectionHandler) CreateTemplateSection(w http.ResponseWriter, r *http.Re
 		utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
 		return
 	}
-	section, err := h.service.CreateTemplateSection(r.Context(), templateID, dto)
+	section, err := h.service.CreateTemplateSection(r.Context(), templateID, dto, middleware.GetUserID(r))
 	if err != nil {
-		if errors.Is(err, ErrTemplateNotFound) {
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
-			return
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusCreated, "Section created successfully", section)
@@ -146,13 +149,16 @@ func (h *sectionHandler) GetFormSections(w http.ResponseWriter, r *http.Request)
 //	@Router			/api/templates/{id}/sections [get]
 func (h *sectionHandler) GetTemplateSections(w http.ResponseWriter, r *http.Request) {
 	templateID := chi.URLParam(r, "id")
-	sections, err := h.service.GetTemplateSections(r.Context(), templateID)
+	sections, err := h.service.GetTemplateSections(r.Context(), templateID, middleware.GetUserID(r))
 	if err != nil {
-		if errors.Is(err, ErrTemplateNotFound) {
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
-			return
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Sections retrieved successfully", sections)

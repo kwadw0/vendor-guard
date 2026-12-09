@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -17,6 +18,8 @@ var (
 	ErrRoleExists   = errors.New("role with this name already exists")
 	ErrForbidden    = errors.New("access denied: requires admin or owner role")
 	ErrNotOrgMember = errors.New("access denied: requires organization membership")
+	ErrRoleInUse    = errors.New("role is assigned to users or invitations")
+	ErrReservedName = errors.New("role name is reserved for a built-in role")
 )
 
 type RoleService interface {
@@ -35,49 +38,28 @@ func NewService(queries *repo.Queries) RoleService {
 	return &roleService{queries: queries}
 }
 
-func (s *roleService) requireAdmin(ctx context.Context, userID string) error {
-	uid, err := uuid.Parse(userID)
-	if err != nil {
-		return ErrForbidden
-	}
-	user, err := s.queries.GetUserByID(ctx, uid)
-	if err != nil {
-		return ErrForbidden
-	}
-	role, err := s.queries.GetRoleByID(ctx, user.RoleID)
-	if err != nil {
-		return ErrForbidden
-	}
-	if role.Name != "owner" && role.Name != "admin" {
-		return ErrForbidden
-	}
-	return nil
-}
-
-// requireOrgMember gates read-only role lookups. The invite flow needs to
-// resolve role UUIDs to names, but only for org members — the same check the
-// invite service makes. Mutations stay owner/admin-only.
-func (s *roleService) requireOrgMember(ctx context.Context, userID string) error {
-	uid, err := uuid.Parse(userID)
-	if err != nil {
-		return ErrNotOrgMember
-	}
-	if _, err := s.queries.GetOrganizationByUserID(ctx, uid); err != nil {
-		return ErrNotOrgMember
-	}
-	return nil
-}
-
 func (s *roleService) CreateRole(ctx context.Context, dto CreateRoleDto, userID string) (RoleResponseDto, error) {
-	if err := s.requireAdmin(ctx, userID); err != nil {
-		return RoleResponseDto{}, err
+	membership, err := authz.RequireAdmin(ctx, s.queries, userID)
+	if err != nil {
+		return RoleResponseDto{}, ErrForbidden
 	}
-	if _, err := s.queries.GetRoleByName(ctx, dto.Name); err == nil {
+
+	name := strings.TrimSpace(dto.Name)
+	if authz.IsReservedRoleName(name) {
+		return RoleResponseDto{}, ErrReservedName
+	}
+
+	if _, err := s.queries.GetRoleByNameAndOrg(ctx, repo.GetRoleByNameAndOrgParams{
+		Name:           name,
+		OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
+	}); err == nil {
 		return RoleResponseDto{}, ErrRoleExists
 	}
+
 	role, err := s.queries.CreateRole(ctx, repo.CreateRoleParams{
-		Name:        dto.Name,
-		Description: toPgText(dto.Description),
+		Name:           name,
+		Description:    toPgText(dto.Description),
+		OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -89,13 +71,16 @@ func (s *roleService) CreateRole(ctx context.Context, dto CreateRoleDto, userID 
 }
 
 func (s *roleService) ListRoles(ctx context.Context, userID string) ([]RoleResponseDto, error) {
-	if err := s.requireOrgMember(ctx, userID); err != nil {
-		return nil, err
+	membership, err := authz.GetMembership(ctx, s.queries, userID)
+	if err != nil {
+		return nil, ErrNotOrgMember
 	}
-	roles, err := s.queries.ListRoles(ctx)
+
+	roles, err := s.queries.ListRoles(ctx, pgtype.UUID{Bytes: membership.OrganizationID, Valid: true})
 	if err != nil {
 		return nil, err
 	}
+
 	dtos := make([]RoleResponseDto, 0, len(roles))
 	for _, r := range roles {
 		dtos = append(dtos, mapToDto(r))
@@ -104,9 +89,11 @@ func (s *roleService) ListRoles(ctx context.Context, userID string) ([]RoleRespo
 }
 
 func (s *roleService) GetRoleByID(ctx context.Context, id string, userID string) (RoleResponseDto, error) {
-	if err := s.requireOrgMember(ctx, userID); err != nil {
-		return RoleResponseDto{}, err
+	membership, err := authz.GetMembership(ctx, s.queries, userID)
+	if err != nil {
+		return RoleResponseDto{}, ErrNotOrgMember
 	}
+
 	rid, err := uuid.Parse(id)
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
@@ -115,13 +102,18 @@ func (s *roleService) GetRoleByID(ctx context.Context, id string, userID string)
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
 	}
+	if role.OrganizationID.Valid && role.OrganizationID.Bytes != membership.OrganizationID {
+		return RoleResponseDto{}, ErrRoleNotFound
+	}
 	return mapToDto(role), nil
 }
 
 func (s *roleService) UpdateRole(ctx context.Context, id string, dto UpdateRoleDto, userID string) (RoleResponseDto, error) {
-	if err := s.requireAdmin(ctx, userID); err != nil {
-		return RoleResponseDto{}, err
+	membership, err := authz.RequireAdmin(ctx, s.queries, userID)
+	if err != nil {
+		return RoleResponseDto{}, ErrForbidden
 	}
+
 	rid, err := uuid.Parse(id)
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
@@ -130,14 +122,30 @@ func (s *roleService) UpdateRole(ctx context.Context, id string, dto UpdateRoleD
 	if err != nil {
 		return RoleResponseDto{}, ErrRoleNotFound
 	}
+	if !existing.OrganizationID.Valid || existing.OrganizationID.Bytes != membership.OrganizationID {
+		return RoleResponseDto{}, ErrForbidden
+	}
+
 	name := existing.Name
 	if dto.Name != nil {
-		name = *dto.Name
+		name = strings.TrimSpace(*dto.Name)
+		if authz.IsReservedRoleName(name) {
+			return RoleResponseDto{}, ErrReservedName
+		}
+		if name != existing.Name {
+			if _, err := s.queries.GetRoleByNameAndOrg(ctx, repo.GetRoleByNameAndOrgParams{
+				Name:           name,
+				OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
+			}); err == nil {
+				return RoleResponseDto{}, ErrRoleExists
+			}
+		}
 	}
 	description := existing.Description.String
 	if dto.Description != nil {
 		description = *dto.Description
 	}
+
 	updated, err := s.queries.UpdateRole(ctx, repo.UpdateRoleParams{
 		ID:          rid,
 		Name:        name,
@@ -153,16 +161,40 @@ func (s *roleService) UpdateRole(ctx context.Context, id string, dto UpdateRoleD
 }
 
 func (s *roleService) DeleteRole(ctx context.Context, id string, userID string) error {
-	if err := s.requireAdmin(ctx, userID); err != nil {
-		return err
+	membership, err := authz.RequireAdmin(ctx, s.queries, userID)
+	if err != nil {
+		return ErrForbidden
 	}
+
 	rid, err := uuid.Parse(id)
 	if err != nil {
 		return ErrRoleNotFound
 	}
-	if _, err := s.queries.GetRoleByID(ctx, rid); err != nil {
+	existing, err := s.queries.GetRoleByID(ctx, rid)
+	if err != nil {
 		return ErrRoleNotFound
 	}
+	if !existing.OrganizationID.Valid || existing.OrganizationID.Bytes != membership.OrganizationID {
+		return ErrForbidden
+	}
+
+	// Never delete a role that is still referenced.
+	members, err := s.queries.CountOrganizationMembersByRole(ctx, rid)
+	if err != nil {
+		return err
+	}
+	users, err := s.queries.CountUsersByRole(ctx, rid)
+	if err != nil {
+		return err
+	}
+	invites, err := s.queries.CountPartnerInvitationsByRole(ctx, rid)
+	if err != nil {
+		return err
+	}
+	if members > 0 || users > 0 || invites > 0 {
+		return ErrRoleInUse
+	}
+
 	_, err = s.queries.DeleteRole(ctx, rid)
 	return err
 }
@@ -172,12 +204,17 @@ func toPgText(s string) pgtype.Text {
 }
 
 func mapToDto(r repo.Role) RoleResponseDto {
+	orgID := ""
+	if r.OrganizationID.Valid {
+		orgID = uuid.UUID(r.OrganizationID.Bytes).String()
+	}
 	return RoleResponseDto{
-		ID:          r.ID.String(),
-		Name:        r.Name,
-		Description: r.Description.String,
-		CreatedAt:   r.CreatedAt.Time.Format(time.RFC3339),
-		UpdatedAt:   r.UpdatedAt.Time.Format(time.RFC3339),
+		ID:             r.ID.String(),
+		Name:           r.Name,
+		Description:    r.Description.String,
+		OrganizationID: orgID,
+		CreatedAt:      r.CreatedAt.Time.Format(time.RFC3339),
+		UpdatedAt:      r.UpdatedAt.Time.Format(time.RFC3339),
 	}
 }
 
@@ -185,7 +222,6 @@ func isUniqueViolation(err error) bool {
 	if err == nil {
 		return false
 	}
-	// pgx surfaces unique violations with SQLSTATE 23505 in the message.
 	return strings.Contains(err.Error(), "23505") ||
 		strings.Contains(err.Error(), "duplicate key")
 }

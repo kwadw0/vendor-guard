@@ -55,7 +55,16 @@ func (h *OrganizationHandler) CreateOrganization(w http.ResponseWriter, r *http.
 
 	org, err := h.service.CreateOrganization(r.Context(), dto, userID)
 	if err != nil {
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		switch {
+		case errors.Is(err, ErrAlreadyMember):
+			utils.ErrorJSON(w, http.StatusConflict, err, "ALREADY_MEMBER")
+		case errors.Is(err, ErrNameExists):
+			utils.ErrorJSON(w, http.StatusConflict, err, "ORGANIZATION_EXISTS")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
 		return
 	}
 
@@ -79,7 +88,6 @@ func (h *OrganizationHandler) GetOrganizationByUserID(w http.ResponseWriter, r *
 		utils.ErrorJSON(w, http.StatusUnauthorized, errors.New("unauthorized"), "UNAUTHORIZED")
 		return
 	}
-	
 
 	org, err := h.service.GetOrganizationByUserID(r.Context(), userID)
 	if err != nil {
@@ -97,13 +105,14 @@ func (h *OrganizationHandler) GetOrganizationByUserID(w http.ResponseWriter, r *
 // GetOrganizationById godoc
 //
 //	@Summary		Get organization by ID
-//	@Description	Retrieve organization details by its UUID. Requires Bearer token.
+//	@Description	Retrieve organization details by its UUID. Callers must be members of that organization.
 //	@Tags			organizations
 //	@Produce		json
 //	@Param			id	path		string	true	"Organization ID"
 //	@Success		200	{object}	utils.SuccessResponse{data=organizations.OrganizationResponseDto}
 //	@Failure		400	{object}	utils.ErrorResponse
 //	@Failure		401	{object}	utils.ErrorResponse
+//	@Failure		403	{object}	utils.ErrorResponse
 //	@Failure		404	{object}	utils.ErrorResponse
 //	@Security		BearerAuth
 //	@Router			/api/organizations/{id} [get]
@@ -114,8 +123,12 @@ func (h *OrganizationHandler) GetOrganizationById(w http.ResponseWriter, r *http
 		return
 	}
 
-	org, err := h.service.GetOrganizationById(r.Context(), id)
+	org, err := h.service.GetOrganizationById(r.Context(), id, middleware.GetUserID(r))
 	if err != nil {
+		if errors.Is(err, ErrAccessDenied) {
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+			return
+		}
 		if errors.Is(err, ErrOrganizationNotFound) {
 			utils.ErrorJSON(w, http.StatusNotFound, err, "NOT_FOUND")
 			return
@@ -129,19 +142,18 @@ func (h *OrganizationHandler) GetOrganizationById(w http.ResponseWriter, r *http
 
 // GetAllOrganizations godoc
 //
-//	@Summary		List all organizations (paginated)
-//	@Description	Retrieve a list of all organizations. Requires Bearer token.
+//	@Summary		List my organizations (paginated)
+//	@Description	Returns only the organizations the caller belongs to.
 //	@Tags			organizations
 //	@Produce		json
 //	@Param			page	query		int	false	"Page (1-based, default 1)"	Minimum(1)
 //	@Param			limit	query		int	false	"Limit (default 20, max 50)"	Minimum(1)	Maximum(50)
 //	@Success		200		{object}	utils.SuccessResponse{data=[]organizations.OrganizationResponseDto,meta=utils.PaginationMeta}
 //	@Failure		401		{object}	utils.ErrorResponse
-//	@Failure		500		{object}	utils.ErrorResponse
 //	@Security		BearerAuth
 //	@Router			/api/organizations [get]
 func (h *OrganizationHandler) GetAllOrganizations(w http.ResponseWriter, r *http.Request) {
-	orgs, err := h.service.GetAllOrganizations(r.Context())
+	orgs, err := h.service.GetAllOrganizations(r.Context(), middleware.GetUserID(r))
 	if err != nil {
 		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
@@ -190,18 +202,18 @@ func (h *OrganizationHandler) UpdateOrganization(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := h.service.VerifyOrgMember(r.Context(), userID, id); err != nil {
-		utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
-		return
-	}
-
-	org, err := h.service.UpdateOrganization(r.Context(), id, dto)
+	org, err := h.service.UpdateOrganization(r.Context(), id, dto, userID)
 	if err != nil {
-		if errors.Is(err, ErrOrganizationNotFound) {
+		switch {
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrNameExists):
+			utils.ErrorJSON(w, http.StatusConflict, err, "ORGANIZATION_EXISTS")
+		case errors.Is(err, ErrOrganizationNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "NOT_FOUND")
-			return
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 
@@ -234,17 +246,15 @@ func (h *OrganizationHandler) DeleteOrganization(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := h.service.VerifyOrgMember(r.Context(), userID, id); err != nil {
-		utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
-		return
-	}
-
-	if err := h.service.DeleteOrganization(r.Context(), id); err != nil {
-		if errors.Is(err, ErrOrganizationNotFound) {
+	if err := h.service.DeleteOrganization(r.Context(), id, userID); err != nil {
+		switch {
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrOrganizationNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "NOT_FOUND")
-			return
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 

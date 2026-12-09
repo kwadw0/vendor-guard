@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"preuvio/middleware"
 	"preuvio/utils"
 
 	"github.com/go-chi/chi/v5"
@@ -54,13 +55,16 @@ func (h *templateFieldHandler) CreateField(w http.ResponseWriter, r *http.Reques
 		utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
 		return
 	}
-	field, err := h.service.CreateField(r.Context(), templateID, dto)
+	field, err := h.service.CreateField(r.Context(), templateID, dto, middleware.GetUserID(r))
 	if err != nil {
-		if errors.Is(err, ErrTemplateNotFound) {
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
-			return
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusCreated, "Field created successfully", field)
@@ -79,9 +83,16 @@ func (h *templateFieldHandler) CreateField(w http.ResponseWriter, r *http.Reques
 //	@Router			/api/templates/{id}/fields [get]
 func (h *templateFieldHandler) GetFieldsByTemplateID(w http.ResponseWriter, r *http.Request) {
 	templateID := chi.URLParam(r, "id")
-	fields, err := h.service.GetFieldsByTemplateID(r.Context(), templateID)
+	fields, err := h.service.GetFieldsByTemplateID(r.Context(), templateID, middleware.GetUserID(r))
 	if err != nil {
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		switch {
+		case errors.Is(err, ErrTemplateNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Fields retrieved successfully", fields)
@@ -112,13 +123,18 @@ func (h *templateFieldHandler) UpdateField(w http.ResponseWriter, r *http.Reques
 		utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
 		return
 	}
-	field, err := h.service.UpdateField(r.Context(), fieldID, dto)
+	field, err := h.service.UpdateField(r.Context(), fieldID, dto, middleware.GetUserID(r))
 	if err != nil {
-		if errors.Is(err, ErrTemplateFieldNotFound) {
+		switch {
+		case errors.Is(err, ErrTemplateFieldNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "FIELD_NOT_FOUND")
-			return
+		case errors.Is(err, ErrTemplateNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Field updated successfully", field)
@@ -137,12 +153,17 @@ func (h *templateFieldHandler) UpdateField(w http.ResponseWriter, r *http.Reques
 //	@Router			/api/templates/fields/{fieldId} [delete]
 func (h *templateFieldHandler) DeleteField(w http.ResponseWriter, r *http.Request) {
 	fieldID := chi.URLParam(r, "fieldId")
-	if err := h.service.DeleteField(r.Context(), fieldID); err != nil {
-		if errors.Is(err, ErrTemplateFieldNotFound) {
+	if err := h.service.DeleteField(r.Context(), fieldID, middleware.GetUserID(r)); err != nil {
+		switch {
+		case errors.Is(err, ErrTemplateFieldNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "FIELD_NOT_FOUND")
-			return
+		case errors.Is(err, ErrTemplateNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "TEMPLATE_NOT_FOUND")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Field deleted successfully", nil)
