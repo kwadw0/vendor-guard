@@ -36,7 +36,10 @@ func (app *application) run(h http.Handler) error {
 func (app *application) mount() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
-	r.Use(middleware.RealIP)
+	// Client IP comes from the TCP peer by default. When deploying behind a
+	// known reverse proxy, switch to ClientIPFromXFFTrustedProxies(n) or
+	// ClientIPFromXFF(cidrs...) so X-Forwarded-For is only trusted from it.
+	r.Use(middleware.ClientIPFromRemoteAddr)
 	r.Use(appMiddleware.CORS(app.config.corsAllowedOrigins))
 
 	// Protect the public auth endpoints from credential stuffing and

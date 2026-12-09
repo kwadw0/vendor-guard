@@ -5,9 +5,10 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	"preuvio/utils"
 )
@@ -93,12 +94,10 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 }
 
 func clientKey(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		first := strings.TrimSpace(strings.Split(forwarded, ",")[0])
-		if host, _, err := net.SplitHostPort(first); err == nil {
-			return host
-		}
-		return first
+	// Only the ClientIPFrom* middleware decides whether forwarded headers are
+	// trustworthy; never read X-Forwarded-For directly here.
+	if ip := chimiddleware.GetClientIP(r.Context()); ip != "" {
+		return ip
 	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
