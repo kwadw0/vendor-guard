@@ -119,18 +119,21 @@ type FormSection struct {
 }
 
 type FormSubmission struct {
-	ID          uuid.UUID          `json:"id"`
-	FormID      uuid.UUID          `json:"form_id"`
-	PartnerID   uuid.UUID          `json:"partner_id"`
-	SubmittedBy pgtype.UUID        `json:"submitted_by"`
-	Status      string             `json:"status"`
-	Responses   []byte             `json:"responses"`
-	SubmittedAt pgtype.Timestamptz `json:"submitted_at"`
-	ReviewedAt  pgtype.Timestamptz `json:"reviewed_at"`
-	ReviewedBy  pgtype.UUID        `json:"reviewed_by"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt   pgtype.Timestamptz `json:"deleted_at"`
+	ID                 uuid.UUID          `json:"id"`
+	FormID             uuid.UUID          `json:"form_id"`
+	PartnerID          uuid.UUID          `json:"partner_id"`
+	SubmittedBy        pgtype.UUID        `json:"submitted_by"`
+	Status             string             `json:"status"`
+	Responses          []byte             `json:"responses"`
+	SubmittedAt        pgtype.Timestamptz `json:"submitted_at"`
+	ReviewedAt         pgtype.Timestamptz `json:"reviewed_at"`
+	ReviewedBy         pgtype.UUID        `json:"reviewed_by"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
+	ParentSubmissionID pgtype.UUID        `json:"parent_submission_id"`
+	Version            int32              `json:"version"`
+	FormSnapshot       []byte             `json:"form_snapshot"`
 }
 
 type FormTemplate struct {
@@ -200,6 +203,17 @@ type PasswordResetToken struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 	UsedAt    pgtype.Timestamptz `json:"used_at"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type ReviewComment struct {
+	ID           uuid.UUID          `json:"id"`
+	SubmissionID uuid.UUID          `json:"submission_id"`
+	FieldKey     pgtype.Text        `json:"field_key"`
+	AuthorID     uuid.UUID          `json:"author_id"`
+	Body         string             `json:"body"`
+	IsInternal   bool               `json:"is_internal"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Role struct {

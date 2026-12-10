@@ -289,17 +289,35 @@ definitions:
     required:
     - responses
     type: object
+  form_submissions.CreateReviewCommentDto:
+    properties:
+      body:
+        maxLength: 5000
+        type: string
+      field_key:
+        maxLength: 100
+        type: string
+      is_internal:
+        type: boolean
+    required:
+    - body
+    type: object
   form_submissions.EnrichedSubmissionResponse:
     properties:
       created_at:
         type: string
       form_id:
         type: string
+      form_snapshot:
+        additionalProperties: true
+        type: object
       form_status:
         type: string
       form_title:
         type: string
       id:
+        type: string
+      parent_submission_id:
         type: string
       partner_email:
         type: string
@@ -322,6 +340,8 @@ definitions:
         type: string
       updated_at:
         type: string
+      version:
+        type: integer
     type: object
   form_submissions.FormSubmissionResponse:
     properties:
@@ -330,6 +350,8 @@ definitions:
       form_id:
         type: string
       id:
+        type: string
+      parent_submission_id:
         type: string
       partner_id:
         type: string
@@ -348,11 +370,35 @@ definitions:
         type: string
       updated_at:
         type: string
+      version:
+        type: integer
+    type: object
+  form_submissions.ReviewCommentResponse:
+    properties:
+      author_id:
+        type: string
+      author_name:
+        type: string
+      body:
+        type: string
+      created_at:
+        type: string
+      field_key:
+        type: string
+      id:
+        type: string
+      is_internal:
+        type: boolean
+      submission_id:
+        type: string
+      updated_at:
+        type: string
     type: object
   form_submissions.ReviewFormSubmissionDto:
     properties:
       status:
         enum:
+        - in_review
         - approved
         - rejected
         - revision_required
@@ -3077,6 +3123,162 @@ paths:
       security:
       - BearerAuth: []
       summary: Get a submission (enriched)
+      tags:
+      - form-submissions
+  /api/submissions/{id}/comments:
+    get:
+      description: Org staff see internal notes; the owning vendor sees only shared
+        comments.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Comments retrieved
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/form_submissions.ReviewCommentResponse'
+                  type: array
+              type: object
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Submission not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List submission comments
+      tags:
+      - form-submissions
+    post:
+      consumes:
+      - application/json
+      description: Adds a review comment, either submission-level or attached to one
+        answer via field_key. Owner/admin/manager only.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Comment payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/form_submissions.CreateReviewCommentDto'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Comment created
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/form_submissions.ReviewCommentResponse'
+              type: object
+        "400":
+          description: Validation error or unknown field key
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Reviewer permission required
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Submission not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Comment on a submission
+      tags:
+      - form-submissions
+  /api/submissions/{id}/comments/{commentId}:
+    delete:
+      description: Deletes a comment. The author or an org admin only.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Comment UUID
+        in: path
+        name: commentId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Comment deleted
+          schema:
+            $ref: '#/definitions/utils.SuccessResponse'
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Comment not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete a submission comment
+      tags:
+      - form-submissions
+  /api/submissions/{id}/reopen:
+    post:
+      description: Returns an approved, rejected or revision_required submission to
+        in_review so it can be reviewed again. Owner/admin/manager only.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Submission reopened
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/form_submissions.FormSubmissionResponse'
+              type: object
+        "403":
+          description: Reviewer permission required
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Submission not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "409":
+          description: Invalid state transition
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Reopen a reviewed submission
       tags:
       - form-submissions
   /api/submissions/{id}/review:

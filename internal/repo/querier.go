@@ -50,6 +50,10 @@ type Querier interface {
 	CreatePartners(ctx context.Context, arg CreatePartnersParams) (Partner, error)
 	CreatePasswordResetToken(ctx context.Context, arg CreatePasswordResetTokenParams) (PasswordResetToken, error)
 	// ============================================================
+	// REVIEW COMMENTS
+	// ============================================================
+	CreateReviewComment(ctx context.Context, arg CreateReviewCommentParams) (ReviewComment, error)
+	// ============================================================
 	// ROLES
 	// ============================================================
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
@@ -65,6 +69,7 @@ type Querier interface {
 	DeleteOrganizationMember(ctx context.Context, arg DeleteOrganizationMemberParams) error
 	DeletePartner(ctx context.Context, id uuid.UUID) error
 	DeletePasswordResetByToken(ctx context.Context, token string) error
+	DeleteReviewComment(ctx context.Context, id uuid.UUID) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) (Role, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) error
 	ExpirePendingPartnerInvitations(ctx context.Context, partnerID uuid.UUID) error
@@ -85,11 +90,18 @@ type Querier interface {
 	GetFormSectionByID(ctx context.Context, id uuid.UUID) (FormSection, error)
 	GetFormSectionsByFormID(ctx context.Context, formID pgtype.UUID) ([]FormSection, error)
 	GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (FormSubmission, error)
+	// Review path: lock the row before validating a state transition.
+	GetFormSubmissionForUpdate(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UUID) ([]FormSubmission, error)
 	GetFormSubmissionsByPartnerID(ctx context.Context, partnerID uuid.UUID) ([]FormSubmission, error)
 	GetFormTemplateByID(ctx context.Context, arg GetFormTemplateByIDParams) (FormTemplate, error)
 	GetFormsByOrg(ctx context.Context, organizationID uuid.UUID) ([]Form, error)
+	// Version chain lookup. Includes archived rows on purpose: the unique
+	// (form_id, partner_id, version) index covers them too.
+	GetLatestSubmissionForPair(ctx context.Context, arg GetLatestSubmissionForPairParams) (FormSubmission, error)
 	GetLiveAssignment(ctx context.Context, arg GetLiveAssignmentParams) (FormAssignment, error)
+	// Submit path: serialize concurrent submissions for the same assignment.
+	GetLiveAssignmentForUpdate(ctx context.Context, arg GetLiveAssignmentForUpdateParams) (FormAssignment, error)
 	GetOrganizationById(ctx context.Context, id uuid.UUID) (Organization, error)
 	// Membership table is the source of truth for tenant scoping.
 	GetOrganizationByUserID(ctx context.Context, dollar_1 uuid.UUID) (Organization, error)
@@ -104,6 +116,7 @@ type Querier interface {
 	GetPartnerInvitationsByPartner(ctx context.Context, partnerID uuid.UUID) ([]PartnerInvitation, error)
 	GetPartnersByOrg(ctx context.Context, organizationID uuid.UUID) ([]Partner, error)
 	GetPasswordResetByToken(ctx context.Context, token string) (PasswordResetToken, error)
+	GetReviewCommentByID(ctx context.Context, id uuid.UUID) (ReviewComment, error)
 	// Platform roles plus the caller's org roles only.
 	GetRoleByID(ctx context.Context, arg GetRoleByIDParams) (Role, error)
 	// Built-in platform role lookup (organization_id IS NULL).
@@ -116,11 +129,14 @@ type Querier interface {
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByRefreshToken(ctx context.Context, refreshToken pgtype.Text) (User, error)
 	ListOrganizationMembersByOrg(ctx context.Context, organizationID uuid.UUID) ([]ListOrganizationMembersByOrgRow, error)
+	ListReviewComments(ctx context.Context, arg ListReviewCommentsParams) ([]ListReviewCommentsRow, error)
 	// Built-in roles plus the caller's org roles.
 	ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]Role, error)
 	ListSubmissionsEnriched(ctx context.Context, arg ListSubmissionsEnrichedParams) ([]ListSubmissionsEnrichedRow, error)
 	ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) ([]User, error)
+	MarkFormSubmissionInReview(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	MarkPasswordResetUsed(ctx context.Context, id uuid.UUID) (PasswordResetToken, error)
+	ReopenFormSubmission(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	ReviewFormSubmission(ctx context.Context, arg ReviewFormSubmissionParams) (FormSubmission, error)
 	RevokeAssignmentsByForm(ctx context.Context, formID uuid.UUID) error
 	RevokeAssignmentsByPartner(ctx context.Context, partnerID uuid.UUID) error

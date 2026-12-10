@@ -3281,6 +3281,258 @@ const docTemplate = `{
                 ]
             }
         },
+        "/api/submissions/{id}/comments": {
+            "get": {
+                "description": "Org staff see internal notes; the owning vendor sees only shared comments.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "form-submissions"
+                ],
+                "summary": "List submission comments",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Submission UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Comments retrieved",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/utils.SuccessResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/form_submissions.ReviewCommentResponse"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "Access denied",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Submission not found",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            },
+            "post": {
+                "description": "Adds a review comment, either submission-level or attached to one answer via field_key. Owner/admin/manager only.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "form-submissions"
+                ],
+                "summary": "Comment on a submission",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Submission UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Comment payload",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/form_submissions.CreateReviewCommentDto"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Comment created",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/utils.SuccessResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/form_submissions.ReviewCommentResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Validation error or unknown field key",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Reviewer permission required",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Submission not found",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/api/submissions/{id}/comments/{commentId}": {
+            "delete": {
+                "description": "Deletes a comment. The author or an org admin only.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "form-submissions"
+                ],
+                "summary": "Delete a submission comment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Submission UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comment UUID",
+                        "name": "commentId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Comment deleted",
+                        "schema": {
+                            "$ref": "#/definitions/utils.SuccessResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Access denied",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Comment not found",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/api/submissions/{id}/reopen": {
+            "post": {
+                "description": "Returns an approved, rejected or revision_required submission to in_review so it can be reviewed again. Owner/admin/manager only.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "form-submissions"
+                ],
+                "summary": "Reopen a reviewed submission",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Submission UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Submission reopened",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/utils.SuccessResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/form_submissions.FormSubmissionResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "Reviewer permission required",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Submission not found",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Invalid state transition",
+                        "schema": {
+                            "$ref": "#/definitions/utils.ErrorResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
         "/api/submissions/{id}/review": {
             "put": {
                 "description": "Approves, rejects, or requests revision on a submission",
@@ -4942,6 +5194,25 @@ const docTemplate = `{
                 }
             }
         },
+        "form_submissions.CreateReviewCommentDto": {
+            "type": "object",
+            "required": [
+                "body"
+            ],
+            "properties": {
+                "body": {
+                    "type": "string",
+                    "maxLength": 5000
+                },
+                "field_key": {
+                    "type": "string",
+                    "maxLength": 100
+                },
+                "is_internal": {
+                    "type": "boolean"
+                }
+            }
+        },
         "form_submissions.EnrichedSubmissionResponse": {
             "type": "object",
             "properties": {
@@ -4951,6 +5222,10 @@ const docTemplate = `{
                 "form_id": {
                     "type": "string"
                 },
+                "form_snapshot": {
+                    "type": "object",
+                    "additionalProperties": true
+                },
                 "form_status": {
                     "type": "string"
                 },
@@ -4958,6 +5233,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "id": {
+                    "type": "string"
+                },
+                "parent_submission_id": {
                     "type": "string"
                 },
                 "partner_email": {
@@ -4990,6 +5268,9 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -5003,6 +5284,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "id": {
+                    "type": "string"
+                },
+                "parent_submission_id": {
                     "type": "string"
                 },
                 "partner_id": {
@@ -5029,6 +5313,41 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "form_submissions.ReviewCommentResponse": {
+            "type": "object",
+            "properties": {
+                "author_id": {
+                    "type": "string"
+                },
+                "author_name": {
+                    "type": "string"
+                },
+                "body": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "field_key": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_internal": {
+                    "type": "boolean"
+                },
+                "submission_id": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
                 }
             }
         },
@@ -5041,6 +5360,7 @@ const docTemplate = `{
                 "status": {
                     "type": "string",
                     "enum": [
+                        "in_review",
                         "approved",
                         "rejected",
                         "revision_required"

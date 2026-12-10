@@ -606,18 +606,38 @@ INSERT INTO form_submissions (
   submitted_by,
   status,
   responses,
-  submitted_at
+  submitted_at,
+  parent_submission_id,
+  version,
+  form_snapshot
 ) VALUES (
   $1,
   $2,
   $3,
   $4,
   $5,
-  $6
+  $6,
+  $7,
+  $8,
+  $9
 ) RETURNING *;
 
 -- name: GetFormSubmissionByID :one
 SELECT * FROM form_submissions WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetFormSubmissionForUpdate :one
+-- Review path: lock the row before validating a state transition.
+SELECT * FROM form_submissions
+WHERE id = $1 AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: GetLatestSubmissionForPair :one
+-- Version chain lookup. Includes archived rows on purpose: the unique
+-- (form_id, partner_id, version) index covers them too.
+SELECT * FROM form_submissions
+WHERE form_id = $1 AND partner_id = $2
+ORDER BY version DESC
+LIMIT 1;
 
 -- name: GetFormSubmissionsByFormID :many
 SELECT * FROM form_submissions
@@ -668,6 +688,12 @@ RETURNING *;
 -- name: GetLiveAssignment :one
 SELECT * FROM form_assignments
 WHERE form_id = $1 AND partner_id = $2 AND status != 'revoked';
+
+-- name: GetLiveAssignmentForUpdate :one
+-- Submit path: serialize concurrent submissions for the same assignment.
+SELECT * FROM form_assignments
+WHERE form_id = $1 AND partner_id = $2 AND status != 'revoked'
+FOR UPDATE;
 
 -- name: GetAssignmentsByFormID :many
 SELECT fa.*,
@@ -722,3 +748,45 @@ UPDATE form_submissions SET
   reviewed_at = now()
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
+
+-- name: MarkFormSubmissionInReview :one
+UPDATE form_submissions SET status = 'in_review'
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING *;
+
+-- name: ReopenFormSubmission :one
+UPDATE form_submissions SET
+  status = 'in_review',
+  reviewed_by = NULL,
+  reviewed_at = NULL
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING *;
+
+-- ============================================================
+-- REVIEW COMMENTS
+-- ============================================================
+
+-- name: CreateReviewComment :one
+INSERT INTO review_comments (
+  submission_id,
+  field_key,
+  author_id,
+  body,
+  is_internal
+) VALUES (
+  $1, $2, $3, $4, $5
+) RETURNING *;
+
+-- name: GetReviewCommentByID :one
+SELECT * FROM review_comments WHERE id = $1;
+
+-- name: ListReviewComments :many
+SELECT rc.*, u.first_name, u.last_name
+FROM review_comments rc
+JOIN users u ON u.id = rc.author_id
+WHERE rc.submission_id = $1
+  AND (sqlc.arg(include_internal)::boolean OR rc.is_internal = false)
+ORDER BY rc.created_at ASC;
+
+-- name: DeleteReviewComment :exec
+DELETE FROM review_comments WHERE id = $1;

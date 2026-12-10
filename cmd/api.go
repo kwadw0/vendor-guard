@@ -118,7 +118,7 @@ func (app *application) mount() http.Handler {
 	assignmentHandler := form_assignments.NewHandler(assignmentService, app.validator)
 
 	// Unified submission service - hoisted: reused by /api/partners/{id}/submissions + /api/forms + /api/submissions
-	formSubmissionService := form_submissions.NewService(repoQueries)
+	formSubmissionService := form_submissions.NewServiceWithPool(app.db, repoQueries)
 	formSubmissionHandler := form_submissions.NewHandler(formSubmissionService, app.validator)
 
 	// Role routes (writes admin/owner-only, reads need org membership — enforced in service)
@@ -241,6 +241,10 @@ func (app *application) mount() http.Handler {
 		r.Get("/", formSubmissionHandler.ListSubmissions)
 		r.Get("/{id}", formSubmissionHandler.GetSubmissionByID)
 		r.Put("/{id}/review", formSubmissionHandler.ReviewSubmission)
+		r.Post("/{id}/reopen", formSubmissionHandler.ReopenSubmission)
+		r.Get("/{id}/comments", formSubmissionHandler.ListComments)
+		r.Post("/{id}/comments", formSubmissionHandler.CreateComment)
+		r.Delete("/{id}/comments/{commentId}", formSubmissionHandler.DeleteComment)
 	})
 
 	return r
