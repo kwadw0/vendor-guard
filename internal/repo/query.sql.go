@@ -130,6 +130,83 @@ func (q *Queries) CountUsersByRole(ctx context.Context, roleID uuid.UUID) (int64
 	return count, err
 }
 
+const createAuditEvent = `-- name: CreateAuditEvent :one
+INSERT INTO audit_events (
+  id,
+  organization_id,
+  actor_id,
+  action,
+  entity_type,
+  entity_id,
+  before,
+  after,
+  ip,
+  user_agent,
+  chain_seq,
+  prev_hash,
+  hash,
+  hash_algo
+) VALUES (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+) RETURNING seq, id, organization_id, actor_id, action, entity_type, entity_id, before, after, ip, user_agent, chain_seq, prev_hash, hash, hash_algo, created_at
+`
+
+type CreateAuditEventParams struct {
+	ID             uuid.UUID   `json:"id"`
+	OrganizationID uuid.UUID   `json:"organization_id"`
+	ActorID        pgtype.UUID `json:"actor_id"`
+	Action         string      `json:"action"`
+	EntityType     string      `json:"entity_type"`
+	EntityID       pgtype.UUID `json:"entity_id"`
+	Before         []byte      `json:"before"`
+	After          []byte      `json:"after"`
+	Ip             pgtype.Text `json:"ip"`
+	UserAgent      pgtype.Text `json:"user_agent"`
+	ChainSeq       int64       `json:"chain_seq"`
+	PrevHash       string      `json:"prev_hash"`
+	Hash           string      `json:"hash"`
+	HashAlgo       string      `json:"hash_algo"`
+}
+
+func (q *Queries) CreateAuditEvent(ctx context.Context, arg CreateAuditEventParams) (AuditEvent, error) {
+	row := q.db.QueryRow(ctx, createAuditEvent,
+		arg.ID,
+		arg.OrganizationID,
+		arg.ActorID,
+		arg.Action,
+		arg.EntityType,
+		arg.EntityID,
+		arg.Before,
+		arg.After,
+		arg.Ip,
+		arg.UserAgent,
+		arg.ChainSeq,
+		arg.PrevHash,
+		arg.Hash,
+		arg.HashAlgo,
+	)
+	var i AuditEvent
+	err := row.Scan(
+		&i.Seq,
+		&i.ID,
+		&i.OrganizationID,
+		&i.ActorID,
+		&i.Action,
+		&i.EntityType,
+		&i.EntityID,
+		&i.Before,
+		&i.After,
+		&i.Ip,
+		&i.UserAgent,
+		&i.ChainSeq,
+		&i.PrevHash,
+		&i.Hash,
+		&i.HashAlgo,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createEmailVerificationToken = `-- name: CreateEmailVerificationToken :one
 INSERT INTO email_verification_tokens (user_id, token, expires_at)
 VALUES ($1, $2, $3) RETURNING id, user_id, token, expires_at, created_at
@@ -1209,6 +1286,22 @@ func (q *Queries) GetAssignmentsByPartnerID(ctx context.Context, arg GetAssignme
 		return nil, err
 	}
 	return items, nil
+}
+
+const getAuditChainHead = `-- name: GetAuditChainHead :one
+SELECT organization_id, last_seq, last_hash, updated_at FROM audit_chain_heads WHERE organization_id = $1
+`
+
+func (q *Queries) GetAuditChainHead(ctx context.Context, organizationID uuid.UUID) (AuditChainHead, error) {
+	row := q.db.QueryRow(ctx, getAuditChainHead, organizationID)
+	var i AuditChainHead
+	err := row.Scan(
+		&i.OrganizationID,
+		&i.LastSeq,
+		&i.LastHash,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getEmailVerificationByToken = `-- name: GetEmailVerificationByToken :one
@@ -2347,6 +2440,143 @@ func (q *Queries) GetUserByRefreshToken(ctx context.Context, refreshToken pgtype
 	return i, err
 }
 
+const listAuditEvents = `-- name: ListAuditEvents :many
+SELECT ae.seq, ae.id, ae.organization_id, ae.actor_id, ae.action, ae.entity_type, ae.entity_id, ae.before, ae.after, ae.ip, ae.user_agent, ae.chain_seq, ae.prev_hash, ae.hash, ae.hash_algo, ae.created_at, COUNT(*) OVER() AS total_count
+FROM audit_events ae
+WHERE ae.organization_id = $1
+  AND ($2::uuid IS NULL OR ae.actor_id = $2::uuid)
+  AND ($3::text IS NULL OR ae.action = $3::text)
+  AND ($4::text IS NULL OR ae.entity_type = $4::text)
+  AND ($5::uuid IS NULL OR ae.entity_id = $5::uuid)
+  AND ($6::timestamptz IS NULL OR ae.created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR ae.created_at <= $7::timestamptz)
+ORDER BY ae.seq DESC
+LIMIT $9 OFFSET $8
+`
+
+type ListAuditEventsParams struct {
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Action         pgtype.Text        `json:"action"`
+	EntityType     pgtype.Text        `json:"entity_type"`
+	EntityID       pgtype.UUID        `json:"entity_id"`
+	DateFrom       pgtype.Timestamptz `json:"date_from"`
+	DateTo         pgtype.Timestamptz `json:"date_to"`
+	OffsetVal      int32              `json:"offset_val"`
+	LimitVal       int32              `json:"limit_val"`
+}
+
+type ListAuditEventsRow struct {
+	Seq            int64              `json:"seq"`
+	ID             uuid.UUID          `json:"id"`
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Action         string             `json:"action"`
+	EntityType     string             `json:"entity_type"`
+	EntityID       pgtype.UUID        `json:"entity_id"`
+	Before         []byte             `json:"before"`
+	After          []byte             `json:"after"`
+	Ip             pgtype.Text        `json:"ip"`
+	UserAgent      pgtype.Text        `json:"user_agent"`
+	ChainSeq       int64              `json:"chain_seq"`
+	PrevHash       string             `json:"prev_hash"`
+	Hash           string             `json:"hash"`
+	HashAlgo       string             `json:"hash_algo"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	TotalCount     int64              `json:"total_count"`
+}
+
+func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams) ([]ListAuditEventsRow, error) {
+	rows, err := q.db.Query(ctx, listAuditEvents,
+		arg.OrganizationID,
+		arg.ActorID,
+		arg.Action,
+		arg.EntityType,
+		arg.EntityID,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.OffsetVal,
+		arg.LimitVal,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAuditEventsRow
+	for rows.Next() {
+		var i ListAuditEventsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.ID,
+			&i.OrganizationID,
+			&i.ActorID,
+			&i.Action,
+			&i.EntityType,
+			&i.EntityID,
+			&i.Before,
+			&i.After,
+			&i.Ip,
+			&i.UserAgent,
+			&i.ChainSeq,
+			&i.PrevHash,
+			&i.Hash,
+			&i.HashAlgo,
+			&i.CreatedAt,
+			&i.TotalCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAuditEventsForVerify = `-- name: ListAuditEventsForVerify :many
+SELECT seq, id, organization_id, actor_id, action, entity_type, entity_id, before, after, ip, user_agent, chain_seq, prev_hash, hash, hash_algo, created_at FROM audit_events
+WHERE organization_id = $1
+ORDER BY chain_seq ASC
+`
+
+func (q *Queries) ListAuditEventsForVerify(ctx context.Context, organizationID uuid.UUID) ([]AuditEvent, error) {
+	rows, err := q.db.Query(ctx, listAuditEventsForVerify, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEvent
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.Seq,
+			&i.ID,
+			&i.OrganizationID,
+			&i.ActorID,
+			&i.Action,
+			&i.EntityType,
+			&i.EntityID,
+			&i.Before,
+			&i.After,
+			&i.Ip,
+			&i.UserAgent,
+			&i.ChainSeq,
+			&i.PrevHash,
+			&i.Hash,
+			&i.HashAlgo,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrganizationMembersByOrg = `-- name: ListOrganizationMembersByOrg :many
 SELECT om.organization_id,
        om.user_id,
@@ -2667,6 +2897,31 @@ func (q *Queries) ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) 
 	return items, nil
 }
 
+const lockAuditChainHead = `-- name: LockAuditChainHead :one
+
+INSERT INTO audit_chain_heads (organization_id)
+VALUES ($1)
+ON CONFLICT (organization_id) DO UPDATE SET updated_at = now()
+RETURNING last_seq, last_hash
+`
+
+type LockAuditChainHeadRow struct {
+	LastSeq  int64  `json:"last_seq"`
+	LastHash string `json:"last_hash"`
+}
+
+// ============================================================
+// AUDIT EVENTS
+// ============================================================
+// Upsert-and-lock: the DO UPDATE takes a row lock, serializing appends
+// for this tenant without a read-then-insert race.
+func (q *Queries) LockAuditChainHead(ctx context.Context, organizationID uuid.UUID) (LockAuditChainHeadRow, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainHead, organizationID)
+	var i LockAuditChainHeadRow
+	err := row.Scan(&i.LastSeq, &i.LastHash)
+	return i, err
+}
+
 const markFormSubmissionInReview = `-- name: MarkFormSubmissionInReview :one
 UPDATE form_submissions SET status = 'in_review'
 WHERE id = $1 AND deleted_at IS NULL
@@ -2874,6 +3129,23 @@ func (q *Queries) UpdateAssignmentStatus(ctx context.Context, arg UpdateAssignme
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateAuditChainHead = `-- name: UpdateAuditChainHead :exec
+UPDATE audit_chain_heads
+SET last_seq = $2, last_hash = $3, updated_at = now()
+WHERE organization_id = $1
+`
+
+type UpdateAuditChainHeadParams struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	LastSeq        int64     `json:"last_seq"`
+	LastHash       string    `json:"last_hash"`
+}
+
+func (q *Queries) UpdateAuditChainHead(ctx context.Context, arg UpdateAuditChainHeadParams) error {
+	_, err := q.db.Exec(ctx, updateAuditChainHead, arg.OrganizationID, arg.LastSeq, arg.LastHash)
+	return err
 }
 
 const updateForm = `-- name: UpdateForm :one

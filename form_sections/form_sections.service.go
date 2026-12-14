@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
@@ -67,6 +68,14 @@ func (s *sectionService) CreateFormSection(ctx context.Context, formID string, d
 	if err != nil {
 		return SectionResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "section.created",
+		EntityType:     "form_section",
+		EntityID:       section.ID,
+		After:          section,
+	})
 	return mapSectionToResponse(section), nil
 }
 
@@ -98,6 +107,14 @@ func (s *sectionService) CreateTemplateSection(ctx context.Context, templateID s
 	if err != nil {
 		return SectionResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(template.OrganizationID),
+		ActorID:        audit.Actor(userID),
+		Action:         "template_section.created",
+		EntityType:     "form_section",
+		EntityID:       section.ID,
+		After:          section,
+	})
 	return mapSectionToResponse(section), nil
 }
 
@@ -169,6 +186,7 @@ func (s *sectionService) UpdateSection(ctx context.Context, sectionID string, dt
 	}
 	// Form sections require membership of the owning org; template sections
 	// require an owner/admin of the org that owns the template.
+	var orgID uuid.UUID
 	switch {
 	case section.FormID.Valid:
 		userUUID, err := uuid.Parse(userID)
@@ -183,6 +201,7 @@ func (s *sectionService) UpdateSection(ctx context.Context, sectionID string, dt
 		if err != nil || form.OrganizationID != org.ID {
 			return SectionResponse{}, ErrAccessDenied
 		}
+		orgID = org.ID
 	case section.TemplateID.Valid:
 		template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
 			ID:             uuid.UUID(section.TemplateID.Bytes),
@@ -194,6 +213,7 @@ func (s *sectionService) UpdateSection(ctx context.Context, sectionID string, dt
 		if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
 			return SectionResponse{}, ErrAccessDenied
 		}
+		orgID = audit.OrgOrPlatform(template.OrganizationID)
 	default:
 		return SectionResponse{}, ErrAccessDenied
 	}
@@ -209,6 +229,15 @@ func (s *sectionService) UpdateSection(ctx context.Context, sectionID string, dt
 	if err != nil {
 		return SectionResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: orgID,
+		ActorID:        audit.Actor(userID),
+		Action:         "section.updated",
+		EntityType:     "form_section",
+		EntityID:       sectionUUID,
+		Before:         section,
+		After:          updated,
+	})
 	return mapSectionToResponse(updated), nil
 }
 
@@ -221,6 +250,7 @@ func (s *sectionService) DeleteSection(ctx context.Context, sectionID string, us
 	if err != nil {
 		return ErrSectionNotFound
 	}
+	var orgID uuid.UUID
 	switch {
 	case section.FormID.Valid:
 		userUUID, err := uuid.Parse(userID)
@@ -235,6 +265,7 @@ func (s *sectionService) DeleteSection(ctx context.Context, sectionID string, us
 		if err != nil || form.OrganizationID != org.ID {
 			return ErrAccessDenied
 		}
+		orgID = org.ID
 	case section.TemplateID.Valid:
 		template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
 			ID:             uuid.UUID(section.TemplateID.Bytes),
@@ -246,10 +277,22 @@ func (s *sectionService) DeleteSection(ctx context.Context, sectionID string, us
 		if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
 			return ErrAccessDenied
 		}
+		orgID = audit.OrgOrPlatform(template.OrganizationID)
 	default:
 		return ErrAccessDenied
 	}
-	return s.repo.DeleteFormSection(ctx, sectionUUID)
+	if err := s.repo.DeleteFormSection(ctx, sectionUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: orgID,
+		ActorID:        audit.Actor(userID),
+		Action:         "section.deleted",
+		EntityType:     "form_section",
+		EntityID:       sectionUUID,
+		Before:         section,
+	})
+	return nil
 }
 
 func mapSectionToResponse(s repo.FormSection) SectionResponse {

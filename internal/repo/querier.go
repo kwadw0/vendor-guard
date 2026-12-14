@@ -20,6 +20,7 @@ type Querier interface {
 	CountOrganizationMembersByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
 	CountPartnerInvitationsByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
 	CountUsersByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
+	CreateAuditEvent(ctx context.Context, arg CreateAuditEventParams) (AuditEvent, error)
 	CreateEmailVerificationToken(ctx context.Context, arg CreateEmailVerificationTokenParams) (EmailVerificationToken, error)
 	// ============================================================
 	// FORMS
@@ -79,6 +80,7 @@ type Querier interface {
 	GetAllOrganizations(ctx context.Context) ([]Organization, error)
 	GetAssignmentsByFormID(ctx context.Context, arg GetAssignmentsByFormIDParams) ([]GetAssignmentsByFormIDRow, error)
 	GetAssignmentsByPartnerID(ctx context.Context, arg GetAssignmentsByPartnerIDParams) ([]GetAssignmentsByPartnerIDRow, error)
+	GetAuditChainHead(ctx context.Context, organizationID uuid.UUID) (AuditChainHead, error)
 	GetEmailVerificationByToken(ctx context.Context, token string) (EmailVerificationToken, error)
 	GetFormByID(ctx context.Context, id uuid.UUID) (Form, error)
 	// History/authorization lookups only: archived forms keep their submissions
@@ -128,12 +130,20 @@ type Querier interface {
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByRefreshToken(ctx context.Context, refreshToken pgtype.Text) (User, error)
+	ListAuditEvents(ctx context.Context, arg ListAuditEventsParams) ([]ListAuditEventsRow, error)
+	ListAuditEventsForVerify(ctx context.Context, organizationID uuid.UUID) ([]AuditEvent, error)
 	ListOrganizationMembersByOrg(ctx context.Context, organizationID uuid.UUID) ([]ListOrganizationMembersByOrgRow, error)
 	ListReviewComments(ctx context.Context, arg ListReviewCommentsParams) ([]ListReviewCommentsRow, error)
 	// Built-in roles plus the caller's org roles.
 	ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]Role, error)
 	ListSubmissionsEnriched(ctx context.Context, arg ListSubmissionsEnrichedParams) ([]ListSubmissionsEnrichedRow, error)
 	ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) ([]User, error)
+	// ============================================================
+	// AUDIT EVENTS
+	// ============================================================
+	// Upsert-and-lock: the DO UPDATE takes a row lock, serializing appends
+	// for this tenant without a read-then-insert race.
+	LockAuditChainHead(ctx context.Context, organizationID uuid.UUID) (LockAuditChainHeadRow, error)
 	MarkFormSubmissionInReview(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	MarkPasswordResetUsed(ctx context.Context, id uuid.UUID) (PasswordResetToken, error)
 	ReopenFormSubmission(ctx context.Context, id uuid.UUID) (FormSubmission, error)
@@ -143,6 +153,7 @@ type Querier interface {
 	RevokeRefreshToken(ctx context.Context, id uuid.UUID) error
 	UnverifyUserEmail(ctx context.Context, id uuid.UUID) (User, error)
 	UpdateAssignmentStatus(ctx context.Context, arg UpdateAssignmentStatusParams) (FormAssignment, error)
+	UpdateAuditChainHead(ctx context.Context, arg UpdateAuditChainHeadParams) error
 	UpdateForm(ctx context.Context, arg UpdateFormParams) (Form, error)
 	UpdateFormField(ctx context.Context, arg UpdateFormFieldParams) (FormField, error)
 	UpdateFormSection(ctx context.Context, arg UpdateFormSectionParams) (FormSection, error)

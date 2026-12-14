@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	appErrors "preuvio/internal/common"
 	"preuvio/internal/repo"
@@ -90,6 +91,17 @@ func (s *userService) CreateUser(ctx context.Context, dto CreateUserDto, actorID
 		OrganizationID: actor.OrganizationID,
 		UserID:         user.ID,
 		RoleID:         roleUUID,
+	}); err != nil {
+		return UserResponseDto{}, err
+	}
+
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: actor.OrganizationID,
+		ActorID:        audit.Actor(actorID),
+		Action:         "user.created",
+		EntityType:     "user",
+		EntityID:       user.ID,
+		After:          user,
 	}); err != nil {
 		return UserResponseDto{}, err
 	}
@@ -257,6 +269,19 @@ func (s *userService) UpdateUser(ctx context.Context, userID string, dto UpdateU
 		}
 	}
 
+	orgID := audit.OrgOrPlatform(existingUser.OrganizationID)
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: orgID,
+		ActorID:        audit.Actor(actorID),
+		Action:         "user.updated",
+		EntityType:     "user",
+		EntityID:       targetUUID,
+		Before:         existingUser,
+		After:          updatedUser,
+	}); err != nil {
+		return UserResponseDto{}, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return UserResponseDto{}, err
 	}
@@ -288,7 +313,22 @@ func (s *userService) DeleteUser(ctx context.Context, userID string, actorID str
 		return ErrOwnerProtected
 	}
 
-	return s.repo.DeleteUser(ctx, targetUUID)
+	targetUser, err := s.repo.GetUserByID(ctx, targetUUID)
+	if err != nil {
+		return appErrors.ErrUserNotFound
+	}
+	if err := s.repo.DeleteUser(ctx, targetUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(targetUser.OrganizationID),
+		ActorID:        audit.Actor(actorID),
+		Action:         "user.deleted",
+		EntityType:     "user",
+		EntityID:       targetUUID,
+		Before:         targetUser,
+	})
+	return nil
 }
 
 func mapAuthzError(err error) error {

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"sync"
 	"testing"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -43,6 +46,9 @@ func newSubmissionTestEnv(t *testing.T) *submissionTestEnv {
 		t.Fatalf("connect: %v", err)
 	}
 	q := repo.New(pool)
+	recorder := audit.NewRecorder(slog.New(slog.NewTextHandler(io.Discard, nil)), pool)
+	ctx = audit.WithRecorder(ctx, recorder)
+	ctx = audit.WithRequestMeta(ctx, "203.0.113.9", "submission-test-agent")
 
 	ownerRole := mustTestRole(t, ctx, q, "owner")
 	memberRole := mustTestRole(t, ctx, q, "member")
@@ -116,6 +122,10 @@ func newSubmissionTestEnv(t *testing.T) *submissionTestEnv {
 		_, _ = pool.Exec(ctx, `DELETE FROM form_assignments WHERE form_id = $1`, form.ID)
 		_, _ = pool.Exec(ctx, `DELETE FROM forms WHERE id = $1`, form.ID)
 		_, _ = pool.Exec(ctx, `DELETE FROM partners WHERE id = $1`, partner.ID)
+		_, _ = pool.Exec(ctx, `ALTER TABLE audit_events DISABLE TRIGGER trg_audit_events_append_only`)
+		_, _ = pool.Exec(ctx, `DELETE FROM audit_events WHERE organization_id = $1`, org.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM audit_chain_heads WHERE organization_id = $1`, org.ID)
+		_, _ = pool.Exec(ctx, `ALTER TABLE audit_events ENABLE TRIGGER trg_audit_events_append_only`)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1)`,
 			[]uuid.UUID{owner.ID, member.ID, partnerUser.ID})
 		_, _ = pool.Exec(ctx, `DELETE FROM organizations WHERE id = $1`, org.ID)
@@ -229,6 +239,15 @@ func TestSubmissionSubmitIsAtomicAndVersioned(t *testing.T) {
 	if revised.Version != latest.Version+1 || !revised.ParentSubmissionID.Valid || revised.ParentSubmissionID.Bytes != latest.ID {
 		t.Fatalf("revision version=%d parent=%v, want version %d parent %s",
 			revised.Version, revised.ParentSubmissionID, latest.Version+1, latest.ID)
+	}
+
+	// The whole flow emitted a valid audit chain.
+	verified, err := audit.NewAdminService(env.q).Verify(env.ctx, env.owner.ID.String())
+	if err != nil {
+		t.Fatalf("verify audit chain: %v", err)
+	}
+	if !verified.OK || verified.Checked == 0 {
+		t.Fatalf("audit chain = %+v, want OK with events", verified)
 	}
 }
 

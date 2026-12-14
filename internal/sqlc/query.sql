@@ -790,3 +790,61 @@ ORDER BY rc.created_at ASC;
 
 -- name: DeleteReviewComment :exec
 DELETE FROM review_comments WHERE id = $1;
+
+-- ============================================================
+-- AUDIT EVENTS
+-- ============================================================
+
+-- name: LockAuditChainHead :one
+-- Upsert-and-lock: the DO UPDATE takes a row lock, serializing appends
+-- for this tenant without a read-then-insert race.
+INSERT INTO audit_chain_heads (organization_id)
+VALUES ($1)
+ON CONFLICT (organization_id) DO UPDATE SET updated_at = now()
+RETURNING last_seq, last_hash;
+
+-- name: UpdateAuditChainHead :exec
+UPDATE audit_chain_heads
+SET last_seq = $2, last_hash = $3, updated_at = now()
+WHERE organization_id = $1;
+
+-- name: CreateAuditEvent :one
+INSERT INTO audit_events (
+  id,
+  organization_id,
+  actor_id,
+  action,
+  entity_type,
+  entity_id,
+  before,
+  after,
+  ip,
+  user_agent,
+  chain_seq,
+  prev_hash,
+  hash,
+  hash_algo
+) VALUES (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+) RETURNING *;
+
+-- name: ListAuditEvents :many
+SELECT ae.*, COUNT(*) OVER() AS total_count
+FROM audit_events ae
+WHERE ae.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.narg(actor_id)::uuid IS NULL OR ae.actor_id = sqlc.narg(actor_id)::uuid)
+  AND (sqlc.narg(action)::text IS NULL OR ae.action = sqlc.narg(action)::text)
+  AND (sqlc.narg(entity_type)::text IS NULL OR ae.entity_type = sqlc.narg(entity_type)::text)
+  AND (sqlc.narg(entity_id)::uuid IS NULL OR ae.entity_id = sqlc.narg(entity_id)::uuid)
+  AND (sqlc.narg(date_from)::timestamptz IS NULL OR ae.created_at >= sqlc.narg(date_from)::timestamptz)
+  AND (sqlc.narg(date_to)::timestamptz IS NULL OR ae.created_at <= sqlc.narg(date_to)::timestamptz)
+ORDER BY ae.seq DESC
+LIMIT sqlc.arg(limit_val) OFFSET sqlc.arg(offset_val);
+
+-- name: GetAuditChainHead :one
+SELECT * FROM audit_chain_heads WHERE organization_id = $1;
+
+-- name: ListAuditEventsForVerify :many
+SELECT * FROM audit_events
+WHERE organization_id = $1
+ORDER BY chain_seq ASC;

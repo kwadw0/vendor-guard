@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
@@ -174,6 +175,21 @@ func (s *formSubmissionService) CreateSubmission(ctx context.Context, formID str
 		ID:          assignment.ID,
 		Status:      "submitted",
 		SubmittedAt: pgtype.Timestamptz{Time: now, Valid: true},
+	}); err != nil {
+		return FormSubmissionResponse{}, err
+	}
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: form.OrganizationID,
+		ActorID:        userUUID,
+		Action:         "submission.created",
+		EntityType:     "submission",
+		EntityID:       submission.ID,
+		After: map[string]any{
+			"form_id":    formUUID,
+			"partner_id": partner.ID,
+			"status":     submission.Status,
+			"version":    version,
+		},
 	}); err != nil {
 		return FormSubmissionResponse{}, err
 	}
@@ -540,6 +556,18 @@ func (s *formSubmissionService) ReviewSubmission(ctx context.Context, id string,
 		}
 	}
 
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: form.OrganizationID,
+		ActorID:        userUUID,
+		Action:         "submission.reviewed",
+		EntityType:     "submission",
+		EntityID:       submissionUUID,
+		Before:         map[string]any{"status": submission.Status},
+		After:          map[string]any{"status": updated.Status},
+	}); err != nil {
+		return FormSubmissionResponse{}, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return FormSubmissionResponse{}, err
 	}
@@ -608,6 +636,17 @@ func (s *formSubmissionService) ReopenSubmission(ctx context.Context, id string,
 	if err != nil {
 		return FormSubmissionResponse{}, err
 	}
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: form.OrganizationID,
+		ActorID:        audit.Actor(userID),
+		Action:         "submission.reopened",
+		EntityType:     "submission",
+		EntityID:       submissionUUID,
+		Before:         map[string]any{"status": submission.Status},
+		After:          map[string]any{"status": updated.Status},
+	}); err != nil {
+		return FormSubmissionResponse{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return FormSubmissionResponse{}, err
 	}
@@ -653,6 +692,19 @@ func (s *formSubmissionService) CreateComment(ctx context.Context, submissionID 
 	if err != nil {
 		return ReviewCommentResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: form.OrganizationID,
+		ActorID:        userUUID,
+		Action:         "comment.created",
+		EntityType:     "review_comment",
+		EntityID:       comment.ID,
+		After: map[string]any{
+			"submission_id": submissionUUID,
+			"field_key":     dto.FieldKey,
+			"is_internal":   dto.IsInternal,
+			"body":          dto.Body,
+		},
+	})
 	return mapCommentToResponse(comment, author), nil
 }
 
@@ -728,7 +780,22 @@ func (s *formSubmissionService) DeleteComment(ctx context.Context, submissionID 
 	if comment.AuthorID != userUUID && !membership.IsAdmin() {
 		return ErrAccessDenied
 	}
-	return s.repo.DeleteReviewComment(ctx, commentUUID)
+	if err := s.repo.DeleteReviewComment(ctx, commentUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: form.OrganizationID,
+		ActorID:        userUUID,
+		Action:         "comment.deleted",
+		EntityType:     "review_comment",
+		EntityID:       commentUUID,
+		Before: map[string]any{
+			"submission_id": submissionUUID,
+			"field_key":     comment.FieldKey.String,
+			"body":          comment.Body,
+		},
+	})
+	return nil
 }
 
 // formSnapshot is the immutable form definition stored with each submission.

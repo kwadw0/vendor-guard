@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"preuvio/auth/jwt"
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 	"preuvio/mail"
 	"preuvio/utils"
@@ -88,6 +89,15 @@ func (s *authService) Signup(ctx context.Context, dto SignupDto) (*TokenResponse
 		return nil, err
 	}
 
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(user.OrganizationID),
+		ActorID:        user.ID,
+		Action:         "auth.signup",
+		EntityType:     "user",
+		EntityID:       user.ID,
+		After:          map[string]any{"email": user.Email, "first_name": user.FirstName, "last_name": user.LastName},
+	})
+
 	// Verification email (best-effort: never fail signup on mail error)
 	if token, err := generateSecureToken(32); err == nil {
 		expiresAt := time.Now().Add(24 * time.Hour)
@@ -124,6 +134,12 @@ func (s *authService) VerifyEmail(ctx context.Context, token string) error {
 		return err
 	}
 	_ = s.repo.DeleteEmailVerificationByUserID(ctx, rec.UserID)
+	audit.Try(ctx, audit.Event{
+		ActorID:    rec.UserID,
+		Action:     "auth.email_verified",
+		EntityType: "user",
+		EntityID:   rec.UserID,
+	})
 	return nil
 }
 
@@ -153,6 +169,13 @@ func (s *authService) ForgotPassword(ctx context.Context, dto ForgotPasswordDto)
 			slog.Warn("failed to queue password reset email", "email", user.Email, "error", err)
 		}
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(user.OrganizationID),
+		ActorID:        user.ID,
+		Action:         "auth.password_reset_requested",
+		EntityType:     "user",
+		EntityID:       user.ID,
+	})
 	return nil
 }
 
@@ -183,6 +206,12 @@ func (s *authService) ResetPassword(ctx context.Context, dto ResetPasswordDto) e
 	}
 	_ = s.repo.DeletePasswordResetByToken(ctx, dto.Token)
 	_ = s.repo.RevokeRefreshToken(ctx, rec.UserID)
+	audit.Try(ctx, audit.Event{
+		ActorID:    rec.UserID,
+		Action:     "auth.password_reset",
+		EntityType: "user",
+		EntityID:   rec.UserID,
+	})
 	return nil
 }
 
@@ -204,7 +233,18 @@ func (s *authService) Login(ctx context.Context, dto LoginDto) (*TokenResponseDt
 		return nil, ErrEmailNotVerified
 	}
 
-	return s.generateAndSaveTokens(ctx, user.ID.String(), user.RoleID.String())
+	tokens, err := s.generateAndSaveTokens(ctx, user.ID.String(), user.RoleID.String())
+	if err != nil {
+		return nil, err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(user.OrganizationID),
+		ActorID:        user.ID,
+		Action:         "auth.login",
+		EntityType:     "user",
+		EntityID:       user.ID,
+	})
+	return tokens, nil
 }
 
 func (s *authService) RefreshToken(ctx context.Context, dto RefreshTokenDto) (*TokenResponseDto, error) {
@@ -227,7 +267,18 @@ func (s *authService) RefreshToken(ctx context.Context, dto RefreshTokenDto) (*T
 
 	// Rotation: generateAndSaveTokens overwrites the stored refresh token, so
 	// the token just used can never be replayed.
-	return s.generateAndSaveTokens(ctx, user.ID.String(), user.RoleID.String())
+	tokens, err := s.generateAndSaveTokens(ctx, user.ID.String(), user.RoleID.String())
+	if err != nil {
+		return nil, err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(user.OrganizationID),
+		ActorID:        user.ID,
+		Action:         "auth.refresh",
+		EntityType:     "user",
+		EntityID:       user.ID,
+	})
+	return tokens, nil
 }
 
 // Logout revokes the caller's refresh token. Access tokens expire on their own.
@@ -236,7 +287,16 @@ func (s *authService) Logout(ctx context.Context, userID string) error {
 	if err != nil {
 		return ErrInvalidCredentials
 	}
-	return s.repo.RevokeRefreshToken(ctx, id)
+	if err := s.repo.RevokeRefreshToken(ctx, id); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		ActorID:    id,
+		Action:     "auth.logout",
+		EntityType: "user",
+		EntityID:   id,
+	})
+	return nil
 }
 
 func (s *authService) generateAndSaveTokens(ctx context.Context, userID, roleID string) (*TokenResponseDto, error) {

@@ -1,5 +1,62 @@
 basePath: /
 definitions:
+  audit.EventResponse:
+    properties:
+      action:
+        type: string
+      actor_id:
+        type: string
+      after: {}
+      before: {}
+      chain_seq:
+        type: integer
+      created_at:
+        type: string
+      entity_id:
+        type: string
+      entity_type:
+        type: string
+      hash:
+        type: string
+      hash_algo:
+        type: string
+      id:
+        type: string
+      ip:
+        type: string
+      organization_id:
+        type: string
+      prev_hash:
+        type: string
+      user_agent:
+        type: string
+    type: object
+  audit.ListResponse:
+    properties:
+      events:
+        items:
+          $ref: '#/definitions/audit.EventResponse'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  audit.VerifyResult:
+    properties:
+      broken_at:
+        type: integer
+      checked:
+        type: integer
+      head_hash:
+        type: string
+      ok:
+        type: boolean
+      reason:
+        type: string
+    type: object
   auth.ForgotPasswordDto:
     properties:
       email:
@@ -1167,6 +1224,145 @@ paths:
       summary: List my assigned forms (vendor work queue)
       tags:
       - form-assignments
+  /api/audit-events:
+    get:
+      description: Append-only audit log for the caller's organization. Owner/admin
+        only.
+      parameters:
+      - description: Actor user UUID
+        format: uuid
+        in: query
+        name: actor_id
+        type: string
+      - description: Exact action, e.g. partner.deleted
+        in: query
+        name: action
+        type: string
+      - description: Entity type, e.g. partner
+        in: query
+        name: entity_type
+        type: string
+      - description: Entity UUID
+        format: uuid
+        in: query
+        name: entity_id
+        type: string
+      - description: From (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_from
+        type: string
+      - description: To (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_to
+        type: string
+      - description: Page (default 1)
+        in: query
+        name: page
+        type: integer
+      - description: Limit (default 20, max 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/audit.ListResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List audit events
+      tags:
+      - audit
+  /api/audit-events/export:
+    get:
+      description: Streams up to 10,000 matching events. Owner/admin only.
+      parameters:
+      - description: Actor user UUID
+        format: uuid
+        in: query
+        name: actor_id
+        type: string
+      - description: Exact action
+        in: query
+        name: action
+        type: string
+      - description: Entity type
+        in: query
+        name: entity_type
+        type: string
+      - description: Entity UUID
+        format: uuid
+        in: query
+        name: entity_id
+        type: string
+      - description: From (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_from
+        type: string
+      - description: To (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_to
+        type: string
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Export audit events as CSV
+      tags:
+      - audit
+  /api/audit-events/verify:
+    get:
+      description: Recomputes the caller's org chain and reports the first broken
+        link. Owner/admin only.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/audit.VerifyResult'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Verify the audit hash chain
+      tags:
+      - audit
   /api/auth/forgot-password:
     post:
       consumes:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	appErrors "preuvio/internal/common"
 	"preuvio/internal/repo"
@@ -95,6 +96,16 @@ func (s *organizationService) CreateOrganization(ctx context.Context, dto Create
 	if _, err := qtx.UpdateUserOrganization(ctx, repo.UpdateUserOrganizationParams{
 		ID:             uid,
 		OrganizationID: pgtype.UUID{Bytes: org.ID, Valid: true},
+	}); err != nil {
+		return OrganizationResponseDto{}, err
+	}
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        uid,
+		Action:         "organization.created",
+		EntityType:     "organization",
+		EntityID:       org.ID,
+		After:          org,
 	}); err != nil {
 		return OrganizationResponseDto{}, err
 	}
@@ -195,6 +206,15 @@ func (s *organizationService) UpdateOrganization(ctx context.Context, id uuid.UU
 		}
 		return OrganizationResponseDto{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: id,
+		ActorID:        audit.Actor(userID),
+		Action:         "organization.updated",
+		EntityType:     "organization",
+		EntityID:       id,
+		Before:         existing,
+		After:          org,
+	})
 	return mapToDto(org), nil
 }
 
@@ -202,10 +222,22 @@ func (s *organizationService) DeleteOrganization(ctx context.Context, id uuid.UU
 	if _, err := authz.RequireOrgOwner(ctx, s.queries, userID, id); err != nil {
 		return ErrAccessDenied
 	}
-	if _, err := s.queries.GetOrganizationById(ctx, id); err != nil {
+	existing, err := s.queries.GetOrganizationById(ctx, id)
+	if err != nil {
 		return ErrOrganizationNotFound
 	}
-	return s.queries.DeleteOrganization(ctx, id)
+	if err := s.queries.DeleteOrganization(ctx, id); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: id,
+		ActorID:        audit.Actor(userID),
+		Action:         "organization.deleted",
+		EntityType:     "organization",
+		EntityID:       id,
+		Before:         existing,
+	})
+	return nil
 }
 
 // --- helpers ---

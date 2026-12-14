@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 	"preuvio/utils"
 
@@ -132,6 +133,14 @@ func (s *formFieldService) CreateField(ctx context.Context, formID string, dto C
 	if !created {
 		return FormFieldResponse{}, ErrDuplicateKey
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "field.created",
+		EntityType:     "form_field",
+		EntityID:       field.ID,
+		After:          field,
+	})
 	return mapFieldToResponse(field), nil
 }
 
@@ -243,6 +252,15 @@ func (s *formFieldService) UpdateField(ctx context.Context, fieldID string, dto 
 	if err != nil {
 		return FormFieldResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "field.updated",
+		EntityType:     "form_field",
+		EntityID:       fieldUUID,
+		Before:         field,
+		After:          updated,
+	})
 	return mapFieldToResponse(updated), nil
 }
 
@@ -280,7 +298,18 @@ func (s *formFieldService) DeleteField(ctx context.Context, fieldID string, user
 		return ErrAccessDenied
 	}
 
-	return s.repo.DeleteFormField(ctx, fieldUUID)
+	if err := s.repo.DeleteFormField(ctx, fieldUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "field.deleted",
+		EntityType:     "form_field",
+		EntityID:       fieldUUID,
+		Before:         field,
+	})
+	return nil
 }
 
 func mapFieldToResponse(f repo.FormField) FormFieldResponse {
@@ -372,18 +401,18 @@ func (s *formFieldService) CreateTemplateField(ctx context.Context, templateID s
 			return FormFieldResponse{}, err
 		}
 		field, err = s.repo.CreateFormField(ctx, repo.CreateFormFieldParams{
-			FormID:     pgtype.UUID{Valid: false},
-			TemplateID: pgtype.UUID{Bytes: templateUUID, Valid: true},
-			SectionID:  sectionUUID,
-			FieldType:  dto.FieldType,
-			Label:      dto.Label,
-			Key:        key,
+			FormID:      pgtype.UUID{Valid: false},
+			TemplateID:  pgtype.UUID{Bytes: templateUUID, Valid: true},
+			SectionID:   sectionUUID,
+			FieldType:   dto.FieldType,
+			Label:       dto.Label,
+			Key:         key,
 			Description: pgtype.Text{String: dto.Description, Valid: dto.Description != ""},
 			Placeholder: pgtype.Text{String: dto.Placeholder, Valid: dto.Placeholder != ""},
-			IsRequired: dto.IsRequired,
-			SortOrder:  int32(dto.SortOrder),
-			Validation: validationJSON,
-			Options:    optionsJSON,
+			IsRequired:  dto.IsRequired,
+			SortOrder:   int32(dto.SortOrder),
+			Validation:  validationJSON,
+			Options:     optionsJSON,
 		})
 		if err == nil {
 			created = true
@@ -446,7 +475,7 @@ func (s *formFieldService) UpdateTemplateField(ctx context.Context, fieldID stri
 		ID: fieldUUID, FieldType: dto.FieldType, Label: dto.Label,
 		Description: pgtype.Text{String: dto.Description, Valid: dto.Description != ""},
 		Placeholder: pgtype.Text{String: dto.Placeholder, Valid: dto.Placeholder != ""},
-		IsRequired: dto.IsRequired, SortOrder: int32(dto.SortOrder),
+		IsRequired:  dto.IsRequired, SortOrder: int32(dto.SortOrder),
 		Validation: validationJSON, Options: optionsJSON,
 	})
 	if err != nil {

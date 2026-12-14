@@ -56,6 +56,32 @@ func (ns NullPartnerStatus) Value() (driver.Value, error) {
 	return string(ns.PartnerStatus), nil
 }
 
+type AuditChainHead struct {
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	LastSeq        int64              `json:"last_seq"`
+	LastHash       string             `json:"last_hash"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AuditEvent struct {
+	Seq            int64              `json:"seq"`
+	ID             uuid.UUID          `json:"id"`
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Action         string             `json:"action"`
+	EntityType     string             `json:"entity_type"`
+	EntityID       pgtype.UUID        `json:"entity_id"`
+	Before         []byte             `json:"before"`
+	After          []byte             `json:"after"`
+	Ip             pgtype.Text        `json:"ip"`
+	UserAgent      pgtype.Text        `json:"user_agent"`
+	ChainSeq       int64              `json:"chain_seq"`
+	PrevHash       string             `json:"prev_hash"`
+	Hash           string             `json:"hash"`
+	HashAlgo       string             `json:"hash_algo"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type EmailVerificationToken struct {
 	ID        uuid.UUID          `json:"id"`
 	UserID    uuid.UUID          `json:"user_id"`

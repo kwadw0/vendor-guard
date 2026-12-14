@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
@@ -61,6 +62,14 @@ func (s *formTemplateService) CreateTemplate(ctx context.Context, dto CreateForm
 	if err != nil {
 		return FormTemplateResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: membership.OrganizationID,
+		ActorID:        audit.Actor(userID),
+		Action:         "template.created",
+		EntityType:     "form_template",
+		EntityID:       template.ID,
+		After:          template,
+	})
 	return mapTemplateToResponse(template), nil
 }
 
@@ -128,6 +137,15 @@ func (s *formTemplateService) UpdateTemplate(ctx context.Context, id string, dto
 	if err != nil {
 		return FormTemplateResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: orgID.Bytes,
+		ActorID:        audit.Actor(userID),
+		Action:         "template.updated",
+		EntityType:     "form_template",
+		EntityID:       templateUUID,
+		Before:         existing,
+		After:          template,
+	})
 	return mapTemplateToResponse(template), nil
 }
 
@@ -147,10 +165,21 @@ func (s *formTemplateService) DeleteTemplate(ctx context.Context, id string, use
 	if err := s.requireOwnedAdmin(ctx, existing, userID); err != nil {
 		return err
 	}
-	return s.repo.DeleteFormTemplate(ctx, repo.DeleteFormTemplateParams{
+	if err := s.repo.DeleteFormTemplate(ctx, repo.DeleteFormTemplateParams{
 		ID:             templateUUID,
 		OrganizationID: orgID,
+	}); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: orgID.Bytes,
+		ActorID:        audit.Actor(userID),
+		Action:         "template.deleted",
+		EntityType:     "form_template",
+		EntityID:       templateUUID,
+		Before:         existing,
 	})
+	return nil
 }
 
 func (s *formTemplateService) CloneTemplateToForm(ctx context.Context, templateID string, dto CloneTemplateDto, userID string) (CloneFormResponse, error) {
@@ -253,6 +282,21 @@ func (s *formTemplateService) CloneTemplateToForm(ctx context.Context, templateI
 		if err != nil {
 			return CloneFormResponse{}, err
 		}
+	}
+
+	if err := audit.Record(ctx, qtx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "template.cloned",
+		EntityType:     "form",
+		EntityID:       form.ID,
+		After: map[string]any{
+			"form_id":     form.ID,
+			"template_id": templateUUID,
+			"title":       form.Title,
+		},
+	}); err != nil {
+		return CloneFormResponse{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
