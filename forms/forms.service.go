@@ -211,7 +211,11 @@ func (s *formService) DeleteForm(ctx context.Context, id string, userID string) 
 		return ErrAccessDenied
 	}
 
-	return s.repo.DeleteForm(ctx, formUUID)
+	// Archive the form and revoke live assignments; submissions are kept.
+	if err := s.repo.DeleteForm(ctx, formUUID); err != nil {
+		return err
+	}
+	return s.repo.RevokeAssignmentsByForm(ctx, formUUID)
 }
 
 func (s *formService) GetFormDetail(ctx context.Context, id string, userID string) (FormDetailResponse, error) {

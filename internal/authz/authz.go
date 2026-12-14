@@ -11,6 +11,7 @@ import (
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var (
@@ -67,6 +68,17 @@ func GetMembership(ctx context.Context, q *repo.Queries, userID string) (Members
 		RoleID:         row.RoleID,
 		RoleName:       row.RoleName,
 	}, nil
+}
+
+// OrgID returns the caller's organization as an optional SQL filter value.
+// Users without a membership (partner users) get an invalid UUID, which hides
+// org-owned rows while keeping the platform library visible.
+func OrgID(ctx context.Context, q *repo.Queries, userID string) pgtype.UUID {
+	m, err := GetMembership(ctx, q, userID)
+	if err != nil {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: m.OrganizationID, Valid: true}
 }
 
 // RequireAdmin returns the caller's membership when they are an owner or admin.
@@ -138,7 +150,10 @@ func SameOrg(ctx context.Context, q *repo.Queries, actorID, targetID string) (Me
 // ResolveAssignableRole loads roleID and ensures it is either a built-in
 // platform role or a role owned by orgID.
 func ResolveAssignableRole(ctx context.Context, q *repo.Queries, roleID, orgID uuid.UUID) (repo.Role, error) {
-	role, err := q.GetRoleByID(ctx, roleID)
+	role, err := q.GetRoleByID(ctx, repo.GetRoleByIDParams{
+		ID:             roleID,
+		OrganizationID: orgID,
+	})
 	if err != nil {
 		return repo.Role{}, ErrInvalidRole
 	}

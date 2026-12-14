@@ -69,7 +69,10 @@ func (s *formTemplateService) GetTemplateByID(ctx context.Context, id string, us
 	if err != nil {
 		return FormTemplateResponse{}, ErrTemplateNotFound
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: s.visibleOrgID(ctx, userID),
+	})
 	if err != nil {
 		return FormTemplateResponse{}, ErrTemplateNotFound
 	}
@@ -96,7 +99,11 @@ func (s *formTemplateService) UpdateTemplate(ctx context.Context, id string, dto
 	if err != nil {
 		return FormTemplateResponse{}, ErrTemplateNotFound
 	}
-	existing, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	orgID := s.visibleOrgID(ctx, userID)
+	existing, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: orgID,
+	})
 	if err != nil {
 		return FormTemplateResponse{}, ErrTemplateNotFound
 	}
@@ -115,7 +122,8 @@ func (s *formTemplateService) UpdateTemplate(ctx context.Context, id string, dto
 			String: dto.Category,
 			Valid:  dto.Category != "",
 		},
-		IsActive: dto.IsActive,
+		IsActive:       dto.IsActive,
+		OrganizationID: orgID.Bytes,
 	})
 	if err != nil {
 		return FormTemplateResponse{}, err
@@ -128,14 +136,21 @@ func (s *formTemplateService) DeleteTemplate(ctx context.Context, id string, use
 	if err != nil {
 		return ErrTemplateNotFound
 	}
-	existing, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	orgID := s.visibleOrgID(ctx, userID)
+	existing, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: orgID,
+	})
 	if err != nil {
 		return ErrTemplateNotFound
 	}
 	if err := s.requireOwnedAdmin(ctx, existing, userID); err != nil {
 		return err
 	}
-	return s.repo.DeleteFormTemplate(ctx, templateUUID)
+	return s.repo.DeleteFormTemplate(ctx, repo.DeleteFormTemplateParams{
+		ID:             templateUUID,
+		OrganizationID: orgID,
+	})
 }
 
 func (s *formTemplateService) CloneTemplateToForm(ctx context.Context, templateID string, dto CloneTemplateDto, userID string) (CloneFormResponse, error) {
@@ -156,7 +171,10 @@ func (s *formTemplateService) CloneTemplateToForm(ctx context.Context, templateI
 
 	// Verify template exists and is visible to the caller (platform library
 	// or the caller's own organization).
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: s.visibleOrgID(ctx, userID),
+	})
 	if err != nil {
 		return CloneFormResponse{}, ErrTemplateNotFound
 	}
@@ -249,7 +267,10 @@ func (s *formTemplateService) GetTemplateDetail(ctx context.Context, id string, 
 	if err != nil {
 		return TemplateDetailResponse{}, ErrTemplateNotFound
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: s.visibleOrgID(ctx, userID),
+	})
 	if err != nil {
 		return TemplateDetailResponse{}, ErrTemplateNotFound
 	}

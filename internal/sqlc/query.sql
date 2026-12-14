@@ -129,7 +129,10 @@ INSERT INTO roles (
 ) RETURNING *;
 
 -- name: GetRoleByID :one
-SELECT * FROM roles WHERE id = $1;
+-- Platform roles plus the caller's org roles only.
+SELECT * FROM roles
+WHERE id = $1
+  AND (organization_id IS NULL OR organization_id = sqlc.arg(organization_id)::uuid);
 
 -- name: GetRoleByName :one
 -- Built-in platform role lookup (organization_id IS NULL).
@@ -151,10 +154,15 @@ ORDER BY (organization_id IS NOT NULL), name;
 UPDATE roles SET
   name = $2,
   description = $3
-WHERE id = $1 RETURNING *;
+WHERE id = $1
+  AND organization_id = $4
+RETURNING *;
 
 -- name: DeleteRole :one
-DELETE FROM roles WHERE id = $1 RETURNING *;
+DELETE FROM roles
+WHERE id = $1
+  AND organization_id = $2
+RETURNING *;
 
 -- ============================================================
 -- ORGANIZATION MEMBERS
@@ -267,11 +275,12 @@ UPDATE organizations SET
 DELETE FROM organizations WHERE id = $1;
 
 -- name: GetPartnerById :one
-SELECT * FROM partners WHERE id = $1;
+SELECT * FROM partners WHERE id = $1 AND deleted_at IS NULL;
 
--- name: GetAllPartners :many
-SELECT * FROM partners
-ORDER BY created_at DESC;
+-- name: GetPartnerByIDIncludingDeleted :one
+-- History/authorization lookups only: an archived vendor's submissions stay
+-- readable by the owning org.
+SELECT * FROM partners WHERE id = $1;
 
 -- name: CreatePartners :one 
 INSERT INTO partners (
@@ -293,27 +302,43 @@ UPDATE partners SET
   email=$3,
   phone=$4,
   status=$5
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
 
 -- name: UpdatePartnerStatus :one
 UPDATE partners SET
   status=$2
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
 
 -- name: DeletePartner :exec
-DELETE FROM partners 
-WHERE id = $1;
+UPDATE partners SET deleted_at = now()
+WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: RevokeAssignmentsByPartner :exec
+UPDATE form_assignments SET status = 'revoked'
+WHERE partner_id = $1 AND status != 'revoked';
+
+-- name: ExpirePendingPartnerInvitations :exec
+UPDATE partner_invitations SET status = 'cancelled'
+WHERE partner_id = $1 AND status = 'pending';
+
+-- name: DeactivatePartnerUsers :exec
+UPDATE users SET
+  is_active = false,
+  refresh_token = NULL,
+  refresh_token_expires_at = NULL
+WHERE partner_id = sqlc.arg(partner_id)::uuid
+  AND organization_id IS NULL;
 
 -- name: GetPartnerByUserID :one
 SELECT p.* FROM partners p
 INNER JOIN users u ON u.partner_id = p.id
-WHERE u.id = $1::uuid;
+WHERE u.id = $1::uuid AND p.deleted_at IS NULL;
 
 -- name: GetPartnersByOrg :many
 SELECT * FROM partners
-WHERE organization_id = $1
+WHERE organization_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC;
 
 -- name: CreatePartnerInvitation :one
@@ -360,12 +385,16 @@ INSERT INTO form_templates (
 ) RETURNING *;
 
 -- name: GetFormTemplateByID :one
-SELECT * FROM form_templates WHERE id = $1;
+SELECT * FROM form_templates
+WHERE id = $1
+  AND deleted_at IS NULL
+  AND (organization_id IS NULL OR organization_id = sqlc.narg(organization_id)::uuid);
 
 -- name: GetAllFormTemplates :many
 -- Platform library (organization_id IS NULL) plus the caller's org templates.
 SELECT * FROM form_templates
 WHERE is_active = true
+  AND deleted_at IS NULL
   AND (organization_id IS NULL OR organization_id = sqlc.narg(organization_id)::uuid)
 ORDER BY (organization_id IS NOT NULL), created_at DESC;
 
@@ -376,10 +405,15 @@ UPDATE form_templates SET
   category = $4,
   is_active = $5
 WHERE id = $1
+  AND deleted_at IS NULL
+  AND organization_id = sqlc.arg(organization_id)::uuid
 RETURNING *;
 
 -- name: DeleteFormTemplate :exec
-DELETE FROM form_templates WHERE id = $1;
+UPDATE form_templates SET deleted_at = now()
+WHERE id = $1
+  AND deleted_at IS NULL
+  AND organization_id = $2;
 
 
 -- ============================================================
@@ -404,11 +438,16 @@ INSERT INTO forms (
 ) RETURNING *;
 
 -- name: GetFormByID :one
+SELECT * FROM forms WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetFormByIDIncludingDeleted :one
+-- History/authorization lookups only: archived forms keep their submissions
+-- readable by the owning org.
 SELECT * FROM forms WHERE id = $1;
 
 -- name: GetFormsByOrg :many
 SELECT * FROM forms
-WHERE organization_id = $1
+WHERE organization_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC;
 
 -- name: UpdateForm :one
@@ -417,11 +456,16 @@ UPDATE forms SET
   description = $3,
   status = $4,
   allow_resubmit = $5
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
 
 -- name: DeleteForm :exec
-DELETE FROM forms WHERE id = $1;
+UPDATE forms SET deleted_at = now()
+WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: RevokeAssignmentsByForm :exec
+UPDATE form_assignments SET status = 'revoked'
+WHERE form_id = $1 AND status != 'revoked';
 
 -- name: CloneTemplateToForm :one
 INSERT INTO forms (
@@ -440,7 +484,7 @@ SELECT
   'draft',
   false
 FROM form_templates ft
-WHERE ft.id = $2
+WHERE ft.id = $2 AND ft.deleted_at IS NULL
 RETURNING *;
 
 
@@ -573,16 +617,16 @@ INSERT INTO form_submissions (
 ) RETURNING *;
 
 -- name: GetFormSubmissionByID :one
-SELECT * FROM form_submissions WHERE id = $1;
+SELECT * FROM form_submissions WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetFormSubmissionsByFormID :many
 SELECT * FROM form_submissions
-WHERE form_id = $1
+WHERE form_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC;
 
 -- name: GetFormSubmissionsByPartnerID :many
 SELECT * FROM form_submissions
-WHERE partner_id = $1
+WHERE partner_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC;
 
 -- name: ListSubmissionsEnriched :many
@@ -596,6 +640,7 @@ FROM form_submissions fs
 JOIN forms f ON f.id = fs.form_id
 JOIN partners p ON p.id = fs.partner_id
 WHERE f.organization_id = sqlc.arg(organization_id)
+  AND fs.deleted_at IS NULL
   AND (sqlc.narg(form_id)::uuid IS NULL OR fs.form_id = sqlc.narg(form_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR fs.status = sqlc.narg(status)::text)
   AND (sqlc.narg(partner_id)::uuid IS NULL OR fs.partner_id = sqlc.narg(partner_id)::uuid)
@@ -661,13 +706,13 @@ SELECT fs.*,
 FROM form_submissions fs
 JOIN forms f ON f.id = fs.form_id
 JOIN partners p ON p.id = fs.partner_id
-WHERE fs.id = sqlc.arg(id);
+WHERE fs.id = sqlc.arg(id) AND fs.deleted_at IS NULL;
 
 -- name: UpdateFormSubmission :one
 UPDATE form_submissions SET
   status = $2,
   responses = $3
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;
 
 -- name: ReviewFormSubmission :one
@@ -675,5 +720,5 @@ UPDATE form_submissions SET
   status = $2,
   reviewed_by = $3,
   reviewed_at = now()
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING *;

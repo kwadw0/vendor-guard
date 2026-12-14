@@ -44,7 +44,10 @@ func (s *templateFieldService) CreateField(ctx context.Context, templateID strin
 	if err != nil {
 		return TemplateFieldResponse{}, err
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: authz.OrgID(ctx, s.repo, userID),
+	})
 	if err != nil {
 		return TemplateFieldResponse{}, ErrTemplateNotFound
 	}
@@ -107,7 +110,10 @@ func (s *templateFieldService) GetFieldsByTemplateID(ctx context.Context, templa
 	if err != nil {
 		return nil, err
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, templateUUID)
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             templateUUID,
+		OrganizationID: authz.OrgID(ctx, s.repo, userID),
+	})
 	if err != nil {
 		return nil, ErrTemplateNotFound
 	}
@@ -137,7 +143,10 @@ func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, 
 	if !field.TemplateID.Valid {
 		return TemplateFieldResponse{}, ErrTemplateFieldNotFound
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(field.TemplateID.Bytes))
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             uuid.UUID(field.TemplateID.Bytes),
+		OrganizationID: authz.OrgID(ctx, s.repo, userID),
+	})
 	if err != nil {
 		return TemplateFieldResponse{}, ErrTemplateNotFound
 	}
@@ -184,7 +193,10 @@ func (s *templateFieldService) DeleteField(ctx context.Context, fieldID string, 
 	if !field.TemplateID.Valid {
 		return ErrTemplateFieldNotFound
 	}
-	template, err := s.repo.GetFormTemplateByID(ctx, uuid.UUID(field.TemplateID.Bytes))
+	template, err := s.repo.GetFormTemplateByID(ctx, repo.GetFormTemplateByIDParams{
+		ID:             uuid.UUID(field.TemplateID.Bytes),
+		OrganizationID: authz.OrgID(ctx, s.repo, userID),
+	})
 	if err != nil {
 		return ErrTemplateNotFound
 	}

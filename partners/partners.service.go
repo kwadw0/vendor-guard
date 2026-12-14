@@ -227,7 +227,18 @@ func (s *partnerService) DeletePartner(ctx context.Context, id, userID string) e
 		return ErrAccessDenied
 	}
 
-	return s.repo.DeletePartner(ctx, partnerUUID)
+	// Archive, never hard-delete: submissions are compliance history. Then
+	// revoke live access so a deleted vendor cannot keep submitting.
+	if err := s.repo.DeletePartner(ctx, partnerUUID); err != nil {
+		return err
+	}
+	if err := s.repo.RevokeAssignmentsByPartner(ctx, partnerUUID); err != nil {
+		return err
+	}
+	if err := s.repo.ExpirePendingPartnerInvitations(ctx, partnerUUID); err != nil {
+		return err
+	}
+	return s.repo.DeactivatePartnerUsers(ctx, partnerUUID)
 }
 
 func mapPartnerToResponse(p repo.Partner) PartnerResponse {
