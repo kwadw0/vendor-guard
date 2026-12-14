@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -120,6 +121,18 @@ func (s *assignmentService) AssignForm(ctx context.Context, formID string, dto A
 			row = live
 		}
 		result.Assigned = append(result.Assigned, mapAssignmentToResponse(row, partner.Name, partner.Email, "", "", 0))
+		audit.Try(ctx, audit.Event{
+			OrganizationID: org.ID,
+			ActorID:        userUUID,
+			Action:         "assignment.created",
+			EntityType:     "form_assignment",
+			EntityID:       row.ID,
+			After: map[string]any{
+				"form_id":    formUUID,
+				"partner_id": partnerUUID,
+				"due_at":     dueAt.Time,
+			},
+		})
 	}
 	return result, nil
 }
@@ -270,7 +283,18 @@ func (s *assignmentService) RevokeAssignment(ctx context.Context, formID string,
 		Status:      "revoked",
 		SubmittedAt: pgtype.Timestamptz{Valid: false},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "assignment.revoked",
+		EntityType:     "form_assignment",
+		EntityID:       live.ID,
+		Before:         live,
+	})
+	return nil
 }
 
 // presentedStatus computes overdue at read time: an assigned row past due_at

@@ -130,6 +130,83 @@ func (q *Queries) CountUsersByRole(ctx context.Context, roleID uuid.UUID) (int64
 	return count, err
 }
 
+const createAuditEvent = `-- name: CreateAuditEvent :one
+INSERT INTO audit_events (
+  id,
+  organization_id,
+  actor_id,
+  action,
+  entity_type,
+  entity_id,
+  before,
+  after,
+  ip,
+  user_agent,
+  chain_seq,
+  prev_hash,
+  hash,
+  hash_algo
+) VALUES (
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+) RETURNING seq, id, organization_id, actor_id, action, entity_type, entity_id, before, after, ip, user_agent, chain_seq, prev_hash, hash, hash_algo, created_at
+`
+
+type CreateAuditEventParams struct {
+	ID             uuid.UUID   `json:"id"`
+	OrganizationID uuid.UUID   `json:"organization_id"`
+	ActorID        pgtype.UUID `json:"actor_id"`
+	Action         string      `json:"action"`
+	EntityType     string      `json:"entity_type"`
+	EntityID       pgtype.UUID `json:"entity_id"`
+	Before         []byte      `json:"before"`
+	After          []byte      `json:"after"`
+	Ip             pgtype.Text `json:"ip"`
+	UserAgent      pgtype.Text `json:"user_agent"`
+	ChainSeq       int64       `json:"chain_seq"`
+	PrevHash       string      `json:"prev_hash"`
+	Hash           string      `json:"hash"`
+	HashAlgo       string      `json:"hash_algo"`
+}
+
+func (q *Queries) CreateAuditEvent(ctx context.Context, arg CreateAuditEventParams) (AuditEvent, error) {
+	row := q.db.QueryRow(ctx, createAuditEvent,
+		arg.ID,
+		arg.OrganizationID,
+		arg.ActorID,
+		arg.Action,
+		arg.EntityType,
+		arg.EntityID,
+		arg.Before,
+		arg.After,
+		arg.Ip,
+		arg.UserAgent,
+		arg.ChainSeq,
+		arg.PrevHash,
+		arg.Hash,
+		arg.HashAlgo,
+	)
+	var i AuditEvent
+	err := row.Scan(
+		&i.Seq,
+		&i.ID,
+		&i.OrganizationID,
+		&i.ActorID,
+		&i.Action,
+		&i.EntityType,
+		&i.EntityID,
+		&i.Before,
+		&i.After,
+		&i.Ip,
+		&i.UserAgent,
+		&i.ChainSeq,
+		&i.PrevHash,
+		&i.Hash,
+		&i.HashAlgo,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createEmailVerificationToken = `-- name: CreateEmailVerificationToken :one
 INSERT INTO email_verification_tokens (user_id, token, expires_at)
 VALUES ($1, $2, $3) RETURNING id, user_id, token, expires_at, created_at
@@ -349,24 +426,33 @@ INSERT INTO form_submissions (
   submitted_by,
   status,
   responses,
-  submitted_at
+  submitted_at,
+  parent_submission_id,
+  version,
+  form_snapshot
 ) VALUES (
   $1,
   $2,
   $3,
   $4,
   $5,
-  $6
-) RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at
+  $6,
+  $7,
+  $8,
+  $9
+) RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot
 `
 
 type CreateFormSubmissionParams struct {
-	FormID      uuid.UUID          `json:"form_id"`
-	PartnerID   uuid.UUID          `json:"partner_id"`
-	SubmittedBy pgtype.UUID        `json:"submitted_by"`
-	Status      string             `json:"status"`
-	Responses   []byte             `json:"responses"`
-	SubmittedAt pgtype.Timestamptz `json:"submitted_at"`
+	FormID             uuid.UUID          `json:"form_id"`
+	PartnerID          uuid.UUID          `json:"partner_id"`
+	SubmittedBy        pgtype.UUID        `json:"submitted_by"`
+	Status             string             `json:"status"`
+	Responses          []byte             `json:"responses"`
+	SubmittedAt        pgtype.Timestamptz `json:"submitted_at"`
+	ParentSubmissionID pgtype.UUID        `json:"parent_submission_id"`
+	Version            int32              `json:"version"`
+	FormSnapshot       []byte             `json:"form_snapshot"`
 }
 
 // ============================================================
@@ -380,6 +466,9 @@ func (q *Queries) CreateFormSubmission(ctx context.Context, arg CreateFormSubmis
 		arg.Status,
 		arg.Responses,
 		arg.SubmittedAt,
+		arg.ParentSubmissionID,
+		arg.Version,
+		arg.FormSnapshot,
 	)
 	var i FormSubmission
 	err := row.Scan(
@@ -395,6 +484,9 @@ func (q *Queries) CreateFormSubmission(ctx context.Context, arg CreateFormSubmis
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
 	)
 	return i, err
 }
@@ -654,6 +746,52 @@ func (q *Queries) CreatePasswordResetToken(ctx context.Context, arg CreatePasswo
 	return i, err
 }
 
+const createReviewComment = `-- name: CreateReviewComment :one
+
+INSERT INTO review_comments (
+  submission_id,
+  field_key,
+  author_id,
+  body,
+  is_internal
+) VALUES (
+  $1, $2, $3, $4, $5
+) RETURNING id, submission_id, field_key, author_id, body, is_internal, created_at, updated_at
+`
+
+type CreateReviewCommentParams struct {
+	SubmissionID uuid.UUID   `json:"submission_id"`
+	FieldKey     pgtype.Text `json:"field_key"`
+	AuthorID     uuid.UUID   `json:"author_id"`
+	Body         string      `json:"body"`
+	IsInternal   bool        `json:"is_internal"`
+}
+
+// ============================================================
+// REVIEW COMMENTS
+// ============================================================
+func (q *Queries) CreateReviewComment(ctx context.Context, arg CreateReviewCommentParams) (ReviewComment, error) {
+	row := q.db.QueryRow(ctx, createReviewComment,
+		arg.SubmissionID,
+		arg.FieldKey,
+		arg.AuthorID,
+		arg.Body,
+		arg.IsInternal,
+	)
+	var i ReviewComment
+	err := row.Scan(
+		&i.ID,
+		&i.SubmissionID,
+		&i.FieldKey,
+		&i.AuthorID,
+		&i.Body,
+		&i.IsInternal,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createRole = `-- name: CreateRole :one
 
 INSERT INTO roles (
@@ -874,6 +1012,15 @@ DELETE FROM password_reset_tokens WHERE token = $1
 
 func (q *Queries) DeletePasswordResetByToken(ctx context.Context, token string) error {
 	_, err := q.db.Exec(ctx, deletePasswordResetByToken, token)
+	return err
+}
+
+const deleteReviewComment = `-- name: DeleteReviewComment :exec
+DELETE FROM review_comments WHERE id = $1
+`
+
+func (q *Queries) DeleteReviewComment(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteReviewComment, id)
 	return err
 }
 
@@ -1141,6 +1288,22 @@ func (q *Queries) GetAssignmentsByPartnerID(ctx context.Context, arg GetAssignme
 	return items, nil
 }
 
+const getAuditChainHead = `-- name: GetAuditChainHead :one
+SELECT organization_id, last_seq, last_hash, updated_at FROM audit_chain_heads WHERE organization_id = $1
+`
+
+func (q *Queries) GetAuditChainHead(ctx context.Context, organizationID uuid.UUID) (AuditChainHead, error) {
+	row := q.db.QueryRow(ctx, getAuditChainHead, organizationID)
+	var i AuditChainHead
+	err := row.Scan(
+		&i.OrganizationID,
+		&i.LastSeq,
+		&i.LastHash,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getEmailVerificationByToken = `-- name: GetEmailVerificationByToken :one
 SELECT id, user_id, token, expires_at, created_at FROM email_verification_tokens WHERE token = $1
 `
@@ -1371,7 +1534,7 @@ func (q *Queries) GetFormSectionsByFormID(ctx context.Context, formID pgtype.UUI
 }
 
 const getFormSubmissionByID = `-- name: GetFormSubmissionByID :one
-SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at FROM form_submissions WHERE id = $1 AND deleted_at IS NULL
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot FROM form_submissions WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (FormSubmission, error) {
@@ -1390,12 +1553,45 @@ func (q *Queries) GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (Form
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
+	)
+	return i, err
+}
+
+const getFormSubmissionForUpdate = `-- name: GetFormSubmissionForUpdate :one
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot FROM form_submissions
+WHERE id = $1 AND deleted_at IS NULL
+FOR UPDATE
+`
+
+// Review path: lock the row before validating a state transition.
+func (q *Queries) GetFormSubmissionForUpdate(ctx context.Context, id uuid.UUID) (FormSubmission, error) {
+	row := q.db.QueryRow(ctx, getFormSubmissionForUpdate, id)
+	var i FormSubmission
+	err := row.Scan(
+		&i.ID,
+		&i.FormID,
+		&i.PartnerID,
+		&i.SubmittedBy,
+		&i.Status,
+		&i.Responses,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
 	)
 	return i, err
 }
 
 const getFormSubmissionsByFormID = `-- name: GetFormSubmissionsByFormID :many
-SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at FROM form_submissions
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot FROM form_submissions
 WHERE form_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC
 `
@@ -1422,6 +1618,9 @@ func (q *Queries) GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UU
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ParentSubmissionID,
+			&i.Version,
+			&i.FormSnapshot,
 		); err != nil {
 			return nil, err
 		}
@@ -1434,7 +1633,7 @@ func (q *Queries) GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UU
 }
 
 const getFormSubmissionsByPartnerID = `-- name: GetFormSubmissionsByPartnerID :many
-SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at FROM form_submissions
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot FROM form_submissions
 WHERE partner_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC
 `
@@ -1461,6 +1660,9 @@ func (q *Queries) GetFormSubmissionsByPartnerID(ctx context.Context, partnerID u
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ParentSubmissionID,
+			&i.Version,
+			&i.FormSnapshot,
 		); err != nil {
 			return nil, err
 		}
@@ -1538,6 +1740,43 @@ func (q *Queries) GetFormsByOrg(ctx context.Context, organizationID uuid.UUID) (
 	return items, nil
 }
 
+const getLatestSubmissionForPair = `-- name: GetLatestSubmissionForPair :one
+SELECT id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot FROM form_submissions
+WHERE form_id = $1 AND partner_id = $2
+ORDER BY version DESC
+LIMIT 1
+`
+
+type GetLatestSubmissionForPairParams struct {
+	FormID    uuid.UUID `json:"form_id"`
+	PartnerID uuid.UUID `json:"partner_id"`
+}
+
+// Version chain lookup. Includes archived rows on purpose: the unique
+// (form_id, partner_id, version) index covers them too.
+func (q *Queries) GetLatestSubmissionForPair(ctx context.Context, arg GetLatestSubmissionForPairParams) (FormSubmission, error) {
+	row := q.db.QueryRow(ctx, getLatestSubmissionForPair, arg.FormID, arg.PartnerID)
+	var i FormSubmission
+	err := row.Scan(
+		&i.ID,
+		&i.FormID,
+		&i.PartnerID,
+		&i.SubmittedBy,
+		&i.Status,
+		&i.Responses,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
+	)
+	return i, err
+}
+
 const getLiveAssignment = `-- name: GetLiveAssignment :one
 SELECT id, form_id, partner_id, status, assigned_by, due_at, submitted_at, created_at, updated_at FROM form_assignments
 WHERE form_id = $1 AND partner_id = $2 AND status != 'revoked'
@@ -1550,6 +1789,35 @@ type GetLiveAssignmentParams struct {
 
 func (q *Queries) GetLiveAssignment(ctx context.Context, arg GetLiveAssignmentParams) (FormAssignment, error) {
 	row := q.db.QueryRow(ctx, getLiveAssignment, arg.FormID, arg.PartnerID)
+	var i FormAssignment
+	err := row.Scan(
+		&i.ID,
+		&i.FormID,
+		&i.PartnerID,
+		&i.Status,
+		&i.AssignedBy,
+		&i.DueAt,
+		&i.SubmittedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getLiveAssignmentForUpdate = `-- name: GetLiveAssignmentForUpdate :one
+SELECT id, form_id, partner_id, status, assigned_by, due_at, submitted_at, created_at, updated_at FROM form_assignments
+WHERE form_id = $1 AND partner_id = $2 AND status != 'revoked'
+FOR UPDATE
+`
+
+type GetLiveAssignmentForUpdateParams struct {
+	FormID    uuid.UUID `json:"form_id"`
+	PartnerID uuid.UUID `json:"partner_id"`
+}
+
+// Submit path: serialize concurrent submissions for the same assignment.
+func (q *Queries) GetLiveAssignmentForUpdate(ctx context.Context, arg GetLiveAssignmentForUpdateParams) (FormAssignment, error) {
+	row := q.db.QueryRow(ctx, getLiveAssignmentForUpdate, arg.FormID, arg.PartnerID)
 	var i FormAssignment
 	err := row.Scan(
 		&i.ID,
@@ -1855,6 +2123,26 @@ func (q *Queries) GetPasswordResetByToken(ctx context.Context, token string) (Pa
 	return i, err
 }
 
+const getReviewCommentByID = `-- name: GetReviewCommentByID :one
+SELECT id, submission_id, field_key, author_id, body, is_internal, created_at, updated_at FROM review_comments WHERE id = $1
+`
+
+func (q *Queries) GetReviewCommentByID(ctx context.Context, id uuid.UUID) (ReviewComment, error) {
+	row := q.db.QueryRow(ctx, getReviewCommentByID, id)
+	var i ReviewComment
+	err := row.Scan(
+		&i.ID,
+		&i.SubmissionID,
+		&i.FieldKey,
+		&i.AuthorID,
+		&i.Body,
+		&i.IsInternal,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getRoleByID = `-- name: GetRoleByID :one
 SELECT id, name, description, created_at, updated_at, organization_id FROM roles
 WHERE id = $1
@@ -1926,7 +2214,7 @@ func (q *Queries) GetRoleByNameAndOrg(ctx context.Context, arg GetRoleByNameAndO
 }
 
 const getSubmissionEnrichedByID = `-- name: GetSubmissionEnrichedByID :one
-SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at, fs.deleted_at,
+SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at, fs.deleted_at, fs.parent_submission_id, fs.version, fs.form_snapshot,
        f.title AS form_title,
        f.status AS form_status,
        p.name AS partner_name,
@@ -1938,22 +2226,25 @@ WHERE fs.id = $1 AND fs.deleted_at IS NULL
 `
 
 type GetSubmissionEnrichedByIDRow struct {
-	ID           uuid.UUID          `json:"id"`
-	FormID       uuid.UUID          `json:"form_id"`
-	PartnerID    uuid.UUID          `json:"partner_id"`
-	SubmittedBy  pgtype.UUID        `json:"submitted_by"`
-	Status       string             `json:"status"`
-	Responses    []byte             `json:"responses"`
-	SubmittedAt  pgtype.Timestamptz `json:"submitted_at"`
-	ReviewedAt   pgtype.Timestamptz `json:"reviewed_at"`
-	ReviewedBy   pgtype.UUID        `json:"reviewed_by"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt    pgtype.Timestamptz `json:"deleted_at"`
-	FormTitle    string             `json:"form_title"`
-	FormStatus   string             `json:"form_status"`
-	PartnerName  string             `json:"partner_name"`
-	PartnerEmail string             `json:"partner_email"`
+	ID                 uuid.UUID          `json:"id"`
+	FormID             uuid.UUID          `json:"form_id"`
+	PartnerID          uuid.UUID          `json:"partner_id"`
+	SubmittedBy        pgtype.UUID        `json:"submitted_by"`
+	Status             string             `json:"status"`
+	Responses          []byte             `json:"responses"`
+	SubmittedAt        pgtype.Timestamptz `json:"submitted_at"`
+	ReviewedAt         pgtype.Timestamptz `json:"reviewed_at"`
+	ReviewedBy         pgtype.UUID        `json:"reviewed_by"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
+	ParentSubmissionID pgtype.UUID        `json:"parent_submission_id"`
+	Version            int32              `json:"version"`
+	FormSnapshot       []byte             `json:"form_snapshot"`
+	FormTitle          string             `json:"form_title"`
+	FormStatus         string             `json:"form_status"`
+	PartnerName        string             `json:"partner_name"`
+	PartnerEmail       string             `json:"partner_email"`
 }
 
 func (q *Queries) GetSubmissionEnrichedByID(ctx context.Context, id uuid.UUID) (GetSubmissionEnrichedByIDRow, error) {
@@ -1972,6 +2263,9 @@ func (q *Queries) GetSubmissionEnrichedByID(ctx context.Context, id uuid.UUID) (
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
 		&i.FormTitle,
 		&i.FormStatus,
 		&i.PartnerName,
@@ -2146,6 +2440,143 @@ func (q *Queries) GetUserByRefreshToken(ctx context.Context, refreshToken pgtype
 	return i, err
 }
 
+const listAuditEvents = `-- name: ListAuditEvents :many
+SELECT ae.seq, ae.id, ae.organization_id, ae.actor_id, ae.action, ae.entity_type, ae.entity_id, ae.before, ae.after, ae.ip, ae.user_agent, ae.chain_seq, ae.prev_hash, ae.hash, ae.hash_algo, ae.created_at, COUNT(*) OVER() AS total_count
+FROM audit_events ae
+WHERE ae.organization_id = $1
+  AND ($2::uuid IS NULL OR ae.actor_id = $2::uuid)
+  AND ($3::text IS NULL OR ae.action = $3::text)
+  AND ($4::text IS NULL OR ae.entity_type = $4::text)
+  AND ($5::uuid IS NULL OR ae.entity_id = $5::uuid)
+  AND ($6::timestamptz IS NULL OR ae.created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR ae.created_at <= $7::timestamptz)
+ORDER BY ae.seq DESC
+LIMIT $9 OFFSET $8
+`
+
+type ListAuditEventsParams struct {
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Action         pgtype.Text        `json:"action"`
+	EntityType     pgtype.Text        `json:"entity_type"`
+	EntityID       pgtype.UUID        `json:"entity_id"`
+	DateFrom       pgtype.Timestamptz `json:"date_from"`
+	DateTo         pgtype.Timestamptz `json:"date_to"`
+	OffsetVal      int32              `json:"offset_val"`
+	LimitVal       int32              `json:"limit_val"`
+}
+
+type ListAuditEventsRow struct {
+	Seq            int64              `json:"seq"`
+	ID             uuid.UUID          `json:"id"`
+	OrganizationID uuid.UUID          `json:"organization_id"`
+	ActorID        pgtype.UUID        `json:"actor_id"`
+	Action         string             `json:"action"`
+	EntityType     string             `json:"entity_type"`
+	EntityID       pgtype.UUID        `json:"entity_id"`
+	Before         []byte             `json:"before"`
+	After          []byte             `json:"after"`
+	Ip             pgtype.Text        `json:"ip"`
+	UserAgent      pgtype.Text        `json:"user_agent"`
+	ChainSeq       int64              `json:"chain_seq"`
+	PrevHash       string             `json:"prev_hash"`
+	Hash           string             `json:"hash"`
+	HashAlgo       string             `json:"hash_algo"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	TotalCount     int64              `json:"total_count"`
+}
+
+func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams) ([]ListAuditEventsRow, error) {
+	rows, err := q.db.Query(ctx, listAuditEvents,
+		arg.OrganizationID,
+		arg.ActorID,
+		arg.Action,
+		arg.EntityType,
+		arg.EntityID,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.OffsetVal,
+		arg.LimitVal,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAuditEventsRow
+	for rows.Next() {
+		var i ListAuditEventsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.ID,
+			&i.OrganizationID,
+			&i.ActorID,
+			&i.Action,
+			&i.EntityType,
+			&i.EntityID,
+			&i.Before,
+			&i.After,
+			&i.Ip,
+			&i.UserAgent,
+			&i.ChainSeq,
+			&i.PrevHash,
+			&i.Hash,
+			&i.HashAlgo,
+			&i.CreatedAt,
+			&i.TotalCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAuditEventsForVerify = `-- name: ListAuditEventsForVerify :many
+SELECT seq, id, organization_id, actor_id, action, entity_type, entity_id, before, after, ip, user_agent, chain_seq, prev_hash, hash, hash_algo, created_at FROM audit_events
+WHERE organization_id = $1
+ORDER BY chain_seq ASC
+`
+
+func (q *Queries) ListAuditEventsForVerify(ctx context.Context, organizationID uuid.UUID) ([]AuditEvent, error) {
+	rows, err := q.db.Query(ctx, listAuditEventsForVerify, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditEvent
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.Seq,
+			&i.ID,
+			&i.OrganizationID,
+			&i.ActorID,
+			&i.Action,
+			&i.EntityType,
+			&i.EntityID,
+			&i.Before,
+			&i.After,
+			&i.Ip,
+			&i.UserAgent,
+			&i.ChainSeq,
+			&i.PrevHash,
+			&i.Hash,
+			&i.HashAlgo,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrganizationMembersByOrg = `-- name: ListOrganizationMembersByOrg :many
 SELECT om.organization_id,
        om.user_id,
@@ -2211,6 +2642,64 @@ func (q *Queries) ListOrganizationMembersByOrg(ctx context.Context, organization
 	return items, nil
 }
 
+const listReviewComments = `-- name: ListReviewComments :many
+SELECT rc.id, rc.submission_id, rc.field_key, rc.author_id, rc.body, rc.is_internal, rc.created_at, rc.updated_at, u.first_name, u.last_name
+FROM review_comments rc
+JOIN users u ON u.id = rc.author_id
+WHERE rc.submission_id = $1
+  AND ($2::boolean OR rc.is_internal = false)
+ORDER BY rc.created_at ASC
+`
+
+type ListReviewCommentsParams struct {
+	SubmissionID    uuid.UUID `json:"submission_id"`
+	IncludeInternal bool      `json:"include_internal"`
+}
+
+type ListReviewCommentsRow struct {
+	ID           uuid.UUID          `json:"id"`
+	SubmissionID uuid.UUID          `json:"submission_id"`
+	FieldKey     pgtype.Text        `json:"field_key"`
+	AuthorID     uuid.UUID          `json:"author_id"`
+	Body         string             `json:"body"`
+	IsInternal   bool               `json:"is_internal"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	FirstName    string             `json:"first_name"`
+	LastName     string             `json:"last_name"`
+}
+
+func (q *Queries) ListReviewComments(ctx context.Context, arg ListReviewCommentsParams) ([]ListReviewCommentsRow, error) {
+	rows, err := q.db.Query(ctx, listReviewComments, arg.SubmissionID, arg.IncludeInternal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReviewCommentsRow
+	for rows.Next() {
+		var i ListReviewCommentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SubmissionID,
+			&i.FieldKey,
+			&i.AuthorID,
+			&i.Body,
+			&i.IsInternal,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FirstName,
+			&i.LastName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRoles = `-- name: ListRoles :many
 SELECT id, name, description, created_at, updated_at, organization_id FROM roles
 WHERE organization_id IS NULL
@@ -2247,7 +2736,7 @@ func (q *Queries) ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]
 }
 
 const listSubmissionsEnriched = `-- name: ListSubmissionsEnriched :many
-SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at, fs.deleted_at,
+SELECT fs.id, fs.form_id, fs.partner_id, fs.submitted_by, fs.status, fs.responses, fs.submitted_at, fs.reviewed_at, fs.reviewed_by, fs.created_at, fs.updated_at, fs.deleted_at, fs.parent_submission_id, fs.version, fs.form_snapshot,
        f.title  AS form_title,
        f.status AS form_status,
        p.name   AS partner_name,
@@ -2288,23 +2777,26 @@ type ListSubmissionsEnrichedParams struct {
 }
 
 type ListSubmissionsEnrichedRow struct {
-	ID           uuid.UUID          `json:"id"`
-	FormID       uuid.UUID          `json:"form_id"`
-	PartnerID    uuid.UUID          `json:"partner_id"`
-	SubmittedBy  pgtype.UUID        `json:"submitted_by"`
-	Status       string             `json:"status"`
-	Responses    []byte             `json:"responses"`
-	SubmittedAt  pgtype.Timestamptz `json:"submitted_at"`
-	ReviewedAt   pgtype.Timestamptz `json:"reviewed_at"`
-	ReviewedBy   pgtype.UUID        `json:"reviewed_by"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt    pgtype.Timestamptz `json:"deleted_at"`
-	FormTitle    string             `json:"form_title"`
-	FormStatus   string             `json:"form_status"`
-	PartnerName  string             `json:"partner_name"`
-	PartnerEmail string             `json:"partner_email"`
-	TotalCount   int64              `json:"total_count"`
+	ID                 uuid.UUID          `json:"id"`
+	FormID             uuid.UUID          `json:"form_id"`
+	PartnerID          uuid.UUID          `json:"partner_id"`
+	SubmittedBy        pgtype.UUID        `json:"submitted_by"`
+	Status             string             `json:"status"`
+	Responses          []byte             `json:"responses"`
+	SubmittedAt        pgtype.Timestamptz `json:"submitted_at"`
+	ReviewedAt         pgtype.Timestamptz `json:"reviewed_at"`
+	ReviewedBy         pgtype.UUID        `json:"reviewed_by"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
+	ParentSubmissionID pgtype.UUID        `json:"parent_submission_id"`
+	Version            int32              `json:"version"`
+	FormSnapshot       []byte             `json:"form_snapshot"`
+	FormTitle          string             `json:"form_title"`
+	FormStatus         string             `json:"form_status"`
+	PartnerName        string             `json:"partner_name"`
+	PartnerEmail       string             `json:"partner_email"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListSubmissionsEnriched(ctx context.Context, arg ListSubmissionsEnrichedParams) ([]ListSubmissionsEnrichedRow, error) {
@@ -2341,6 +2833,9 @@ func (q *Queries) ListSubmissionsEnriched(ctx context.Context, arg ListSubmissio
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.ParentSubmissionID,
+			&i.Version,
+			&i.FormSnapshot,
 			&i.FormTitle,
 			&i.FormStatus,
 			&i.PartnerName,
@@ -2402,6 +2897,60 @@ func (q *Queries) ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) 
 	return items, nil
 }
 
+const lockAuditChainHead = `-- name: LockAuditChainHead :one
+
+INSERT INTO audit_chain_heads (organization_id)
+VALUES ($1)
+ON CONFLICT (organization_id) DO UPDATE SET updated_at = now()
+RETURNING last_seq, last_hash
+`
+
+type LockAuditChainHeadRow struct {
+	LastSeq  int64  `json:"last_seq"`
+	LastHash string `json:"last_hash"`
+}
+
+// ============================================================
+// AUDIT EVENTS
+// ============================================================
+// Upsert-and-lock: the DO UPDATE takes a row lock, serializing appends
+// for this tenant without a read-then-insert race.
+func (q *Queries) LockAuditChainHead(ctx context.Context, organizationID uuid.UUID) (LockAuditChainHeadRow, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainHead, organizationID)
+	var i LockAuditChainHeadRow
+	err := row.Scan(&i.LastSeq, &i.LastHash)
+	return i, err
+}
+
+const markFormSubmissionInReview = `-- name: MarkFormSubmissionInReview :one
+UPDATE form_submissions SET status = 'in_review'
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot
+`
+
+func (q *Queries) MarkFormSubmissionInReview(ctx context.Context, id uuid.UUID) (FormSubmission, error) {
+	row := q.db.QueryRow(ctx, markFormSubmissionInReview, id)
+	var i FormSubmission
+	err := row.Scan(
+		&i.ID,
+		&i.FormID,
+		&i.PartnerID,
+		&i.SubmittedBy,
+		&i.Status,
+		&i.Responses,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
+	)
+	return i, err
+}
+
 const markPasswordResetUsed = `-- name: MarkPasswordResetUsed :one
 UPDATE password_reset_tokens SET used_at = now() WHERE id = $1 RETURNING id, user_id, token, expires_at, used_at, created_at
 `
@@ -2420,13 +2969,45 @@ func (q *Queries) MarkPasswordResetUsed(ctx context.Context, id uuid.UUID) (Pass
 	return i, err
 }
 
+const reopenFormSubmission = `-- name: ReopenFormSubmission :one
+UPDATE form_submissions SET
+  status = 'in_review',
+  reviewed_by = NULL,
+  reviewed_at = NULL
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot
+`
+
+func (q *Queries) ReopenFormSubmission(ctx context.Context, id uuid.UUID) (FormSubmission, error) {
+	row := q.db.QueryRow(ctx, reopenFormSubmission, id)
+	var i FormSubmission
+	err := row.Scan(
+		&i.ID,
+		&i.FormID,
+		&i.PartnerID,
+		&i.SubmittedBy,
+		&i.Status,
+		&i.Responses,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
+	)
+	return i, err
+}
+
 const reviewFormSubmission = `-- name: ReviewFormSubmission :one
 UPDATE form_submissions SET
   status = $2,
   reviewed_by = $3,
   reviewed_at = now()
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at
+RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot
 `
 
 type ReviewFormSubmissionParams struct {
@@ -2451,6 +3032,9 @@ func (q *Queries) ReviewFormSubmission(ctx context.Context, arg ReviewFormSubmis
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
 	)
 	return i, err
 }
@@ -2545,6 +3129,23 @@ func (q *Queries) UpdateAssignmentStatus(ctx context.Context, arg UpdateAssignme
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateAuditChainHead = `-- name: UpdateAuditChainHead :exec
+UPDATE audit_chain_heads
+SET last_seq = $2, last_hash = $3, updated_at = now()
+WHERE organization_id = $1
+`
+
+type UpdateAuditChainHeadParams struct {
+	OrganizationID uuid.UUID `json:"organization_id"`
+	LastSeq        int64     `json:"last_seq"`
+	LastHash       string    `json:"last_hash"`
+}
+
+func (q *Queries) UpdateAuditChainHead(ctx context.Context, arg UpdateAuditChainHeadParams) error {
+	_, err := q.db.Exec(ctx, updateAuditChainHead, arg.OrganizationID, arg.LastSeq, arg.LastHash)
+	return err
 }
 
 const updateForm = `-- name: UpdateForm :one
@@ -2690,7 +3291,7 @@ UPDATE form_submissions SET
   status = $2,
   responses = $3
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at
+RETURNING id, form_id, partner_id, submitted_by, status, responses, submitted_at, reviewed_at, reviewed_by, created_at, updated_at, deleted_at, parent_submission_id, version, form_snapshot
 `
 
 type UpdateFormSubmissionParams struct {
@@ -2715,6 +3316,9 @@ func (q *Queries) UpdateFormSubmission(ctx context.Context, arg UpdateFormSubmis
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.ParentSubmissionID,
+		&i.Version,
+		&i.FormSnapshot,
 	)
 	return i, err
 }

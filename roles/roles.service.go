@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 
@@ -67,6 +68,14 @@ func (s *roleService) CreateRole(ctx context.Context, dto CreateRoleDto, userID 
 		}
 		return RoleResponseDto{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: membership.OrganizationID,
+		ActorID:        audit.Actor(userID),
+		Action:         "role.created",
+		EntityType:     "role",
+		EntityID:       role.ID,
+		After:          role,
+	})
 	return mapToDto(role), nil
 }
 
@@ -161,6 +170,15 @@ func (s *roleService) UpdateRole(ctx context.Context, id string, dto UpdateRoleD
 		}
 		return RoleResponseDto{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: membership.OrganizationID,
+		ActorID:        audit.Actor(userID),
+		Action:         "role.updated",
+		EntityType:     "role",
+		EntityID:       rid,
+		Before:         existing,
+		After:          updated,
+	})
 	return mapToDto(updated), nil
 }
 
@@ -206,7 +224,18 @@ func (s *roleService) DeleteRole(ctx context.Context, id string, userID string) 
 		ID:             rid,
 		OrganizationID: pgtype.UUID{Bytes: membership.OrganizationID, Valid: true},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: membership.OrganizationID,
+		ActorID:        audit.Actor(userID),
+		Action:         "role.deleted",
+		EntityType:     "role",
+		EntityID:       rid,
+		Before:         existing,
+	})
+	return nil
 }
 
 func toPgText(s string) pgtype.Text {

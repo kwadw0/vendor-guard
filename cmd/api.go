@@ -18,6 +18,7 @@ import (
 	"preuvio/form_submissions"
 	"preuvio/form_templates"
 	"preuvio/forms"
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 	"preuvio/mail"
 	appMiddleware "preuvio/middleware"
@@ -35,11 +36,14 @@ func (app *application) run(h http.Handler) error {
 
 func (app *application) mount() http.Handler {
 	r := chi.NewRouter()
+	auditRecorder := audit.NewRecorder(app.logger, app.db)
 	r.Use(middleware.Logger)
 	// Client IP comes from the TCP peer by default. When deploying behind a
 	// known reverse proxy, switch to ClientIPFromXFFTrustedProxies(n) or
 	// ClientIPFromXFF(cidrs...) so X-Forwarded-For is only trusted from it.
 	r.Use(middleware.ClientIPFromRemoteAddr)
+	// The recorder reads the client IP above and the user agent header.
+	r.Use(audit.Middleware(auditRecorder))
 	r.Use(appMiddleware.CORS(app.config.corsAllowedOrigins))
 
 	// Protect the public auth endpoints from credential stuffing and
@@ -59,6 +63,8 @@ func (app *application) mount() http.Handler {
 
 	repoQueries := repo.New(app.db)
 	authMiddleware := appMiddleware.RequireAuth(app.config.jwtSecret)
+	auditAdminService := audit.NewAdminService(repoQueries)
+	auditHandler := audit.NewHandler(auditAdminService, app.validator)
 
 	// Mail service (disabled when SMTP_HOST empty — logs instead of sending)
 	mailService := mail.NewService(app.config.mail, app.logger)
@@ -118,7 +124,7 @@ func (app *application) mount() http.Handler {
 	assignmentHandler := form_assignments.NewHandler(assignmentService, app.validator)
 
 	// Unified submission service - hoisted: reused by /api/partners/{id}/submissions + /api/forms + /api/submissions
-	formSubmissionService := form_submissions.NewService(repoQueries)
+	formSubmissionService := form_submissions.NewServiceWithPool(app.db, repoQueries)
 	formSubmissionHandler := form_submissions.NewHandler(formSubmissionService, app.validator)
 
 	// Role routes (writes admin/owner-only, reads need org membership — enforced in service)
@@ -241,6 +247,18 @@ func (app *application) mount() http.Handler {
 		r.Get("/", formSubmissionHandler.ListSubmissions)
 		r.Get("/{id}", formSubmissionHandler.GetSubmissionByID)
 		r.Put("/{id}/review", formSubmissionHandler.ReviewSubmission)
+		r.Post("/{id}/reopen", formSubmissionHandler.ReopenSubmission)
+		r.Get("/{id}/comments", formSubmissionHandler.ListComments)
+		r.Post("/{id}/comments", formSubmissionHandler.CreateComment)
+		r.Delete("/{id}/comments/{commentId}", formSubmissionHandler.DeleteComment)
+	})
+
+	// Audit log - owner/admin only, always scoped to the caller's org.
+	r.Route("/api/audit-events", func(r chi.Router) {
+		r.Use(authMiddleware)
+		r.Get("/", auditHandler.List)
+		r.Get("/export", auditHandler.Export)
+		r.Get("/verify", auditHandler.Verify)
 	})
 
 	return r

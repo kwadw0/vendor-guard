@@ -1,5 +1,62 @@
 basePath: /
 definitions:
+  audit.EventResponse:
+    properties:
+      action:
+        type: string
+      actor_id:
+        type: string
+      after: {}
+      before: {}
+      chain_seq:
+        type: integer
+      created_at:
+        type: string
+      entity_id:
+        type: string
+      entity_type:
+        type: string
+      hash:
+        type: string
+      hash_algo:
+        type: string
+      id:
+        type: string
+      ip:
+        type: string
+      organization_id:
+        type: string
+      prev_hash:
+        type: string
+      user_agent:
+        type: string
+    type: object
+  audit.ListResponse:
+    properties:
+      events:
+        items:
+          $ref: '#/definitions/audit.EventResponse'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  audit.VerifyResult:
+    properties:
+      broken_at:
+        type: integer
+      checked:
+        type: integer
+      head_hash:
+        type: string
+      ok:
+        type: boolean
+      reason:
+        type: string
+    type: object
   auth.ForgotPasswordDto:
     properties:
       email:
@@ -289,17 +346,35 @@ definitions:
     required:
     - responses
     type: object
+  form_submissions.CreateReviewCommentDto:
+    properties:
+      body:
+        maxLength: 5000
+        type: string
+      field_key:
+        maxLength: 100
+        type: string
+      is_internal:
+        type: boolean
+    required:
+    - body
+    type: object
   form_submissions.EnrichedSubmissionResponse:
     properties:
       created_at:
         type: string
       form_id:
         type: string
+      form_snapshot:
+        additionalProperties: true
+        type: object
       form_status:
         type: string
       form_title:
         type: string
       id:
+        type: string
+      parent_submission_id:
         type: string
       partner_email:
         type: string
@@ -322,6 +397,8 @@ definitions:
         type: string
       updated_at:
         type: string
+      version:
+        type: integer
     type: object
   form_submissions.FormSubmissionResponse:
     properties:
@@ -330,6 +407,8 @@ definitions:
       form_id:
         type: string
       id:
+        type: string
+      parent_submission_id:
         type: string
       partner_id:
         type: string
@@ -348,11 +427,35 @@ definitions:
         type: string
       updated_at:
         type: string
+      version:
+        type: integer
+    type: object
+  form_submissions.ReviewCommentResponse:
+    properties:
+      author_id:
+        type: string
+      author_name:
+        type: string
+      body:
+        type: string
+      created_at:
+        type: string
+      field_key:
+        type: string
+      id:
+        type: string
+      is_internal:
+        type: boolean
+      submission_id:
+        type: string
+      updated_at:
+        type: string
     type: object
   form_submissions.ReviewFormSubmissionDto:
     properties:
       status:
         enum:
+        - in_review
         - approved
         - rejected
         - revision_required
@@ -1121,6 +1224,145 @@ paths:
       summary: List my assigned forms (vendor work queue)
       tags:
       - form-assignments
+  /api/audit-events:
+    get:
+      description: Append-only audit log for the caller's organization. Owner/admin
+        only.
+      parameters:
+      - description: Actor user UUID
+        format: uuid
+        in: query
+        name: actor_id
+        type: string
+      - description: Exact action, e.g. partner.deleted
+        in: query
+        name: action
+        type: string
+      - description: Entity type, e.g. partner
+        in: query
+        name: entity_type
+        type: string
+      - description: Entity UUID
+        format: uuid
+        in: query
+        name: entity_id
+        type: string
+      - description: From (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_from
+        type: string
+      - description: To (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_to
+        type: string
+      - description: Page (default 1)
+        in: query
+        name: page
+        type: integer
+      - description: Limit (default 20, max 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/audit.ListResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List audit events
+      tags:
+      - audit
+  /api/audit-events/export:
+    get:
+      description: Streams up to 10,000 matching events. Owner/admin only.
+      parameters:
+      - description: Actor user UUID
+        format: uuid
+        in: query
+        name: actor_id
+        type: string
+      - description: Exact action
+        in: query
+        name: action
+        type: string
+      - description: Entity type
+        in: query
+        name: entity_type
+        type: string
+      - description: Entity UUID
+        format: uuid
+        in: query
+        name: entity_id
+        type: string
+      - description: From (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_from
+        type: string
+      - description: To (RFC3339 or YYYY-MM-DD)
+        in: query
+        name: date_to
+        type: string
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Export audit events as CSV
+      tags:
+      - audit
+  /api/audit-events/verify:
+    get:
+      description: Recomputes the caller's org chain and reports the first broken
+        link. Owner/admin only.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/audit.VerifyResult'
+              type: object
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Verify the audit hash chain
+      tags:
+      - audit
   /api/auth/forgot-password:
     post:
       consumes:
@@ -3077,6 +3319,162 @@ paths:
       security:
       - BearerAuth: []
       summary: Get a submission (enriched)
+      tags:
+      - form-submissions
+  /api/submissions/{id}/comments:
+    get:
+      description: Org staff see internal notes; the owning vendor sees only shared
+        comments.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Comments retrieved
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/form_submissions.ReviewCommentResponse'
+                  type: array
+              type: object
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Submission not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List submission comments
+      tags:
+      - form-submissions
+    post:
+      consumes:
+      - application/json
+      description: Adds a review comment, either submission-level or attached to one
+        answer via field_key. Owner/admin/manager only.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Comment payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/form_submissions.CreateReviewCommentDto'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Comment created
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/form_submissions.ReviewCommentResponse'
+              type: object
+        "400":
+          description: Validation error or unknown field key
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "403":
+          description: Reviewer permission required
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Submission not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Comment on a submission
+      tags:
+      - form-submissions
+  /api/submissions/{id}/comments/{commentId}:
+    delete:
+      description: Deletes a comment. The author or an org admin only.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Comment UUID
+        in: path
+        name: commentId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Comment deleted
+          schema:
+            $ref: '#/definitions/utils.SuccessResponse'
+        "403":
+          description: Access denied
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Comment not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete a submission comment
+      tags:
+      - form-submissions
+  /api/submissions/{id}/reopen:
+    post:
+      description: Returns an approved, rejected or revision_required submission to
+        in_review so it can be reviewed again. Owner/admin/manager only.
+      parameters:
+      - description: Submission UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Submission reopened
+          schema:
+            allOf:
+            - $ref: '#/definitions/utils.SuccessResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/form_submissions.FormSubmissionResponse'
+              type: object
+        "403":
+          description: Reviewer permission required
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Submission not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "409":
+          description: Invalid state transition
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Reopen a reviewed submission
       tags:
       - form-submissions
   /api/submissions/{id}/review:

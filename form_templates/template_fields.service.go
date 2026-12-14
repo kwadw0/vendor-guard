@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 	"preuvio/utils"
@@ -102,6 +103,14 @@ func (s *templateFieldService) CreateField(ctx context.Context, templateID strin
 	if !created {
 		return TemplateFieldResponse{}, ErrDuplicateKey
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(template.OrganizationID),
+		ActorID:        audit.Actor(userID),
+		Action:         "template_field.created",
+		EntityType:     "form_field",
+		EntityID:       field.ID,
+		After:          field,
+	})
 	return mapTemplateFieldToResponse(field), nil
 }
 
@@ -178,6 +187,15 @@ func (s *templateFieldService) UpdateField(ctx context.Context, fieldID string, 
 	if err != nil {
 		return TemplateFieldResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(template.OrganizationID),
+		ActorID:        audit.Actor(userID),
+		Action:         "template_field.updated",
+		EntityType:     "form_field",
+		EntityID:       fieldUUID,
+		Before:         field,
+		After:          updated,
+	})
 	return mapTemplateFieldToResponse(updated), nil
 }
 
@@ -203,7 +221,18 @@ func (s *templateFieldService) DeleteField(ctx context.Context, fieldID string, 
 	if err := authz.RequireManageTemplate(ctx, s.repo, userID, template); err != nil {
 		return ErrAccessDenied
 	}
-	return s.repo.DeleteFormField(ctx, fieldUUID)
+	if err := s.repo.DeleteFormField(ctx, fieldUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: audit.OrgOrPlatform(template.OrganizationID),
+		ActorID:        audit.Actor(userID),
+		Action:         "template_field.deleted",
+		EntityType:     "form_field",
+		EntityID:       fieldUUID,
+		Before:         field,
+	})
+	return nil
 }
 
 func mapTemplateFieldToResponse(f repo.FormField) TemplateFieldResponse {

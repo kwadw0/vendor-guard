@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"preuvio/auth/jwt"
+	"preuvio/internal/audit"
 	"preuvio/internal/authz"
 	"preuvio/internal/repo"
 	"preuvio/mail"
@@ -123,6 +124,19 @@ func (s *inviteService) InviteUser(ctx context.Context, partnerID, invitedByUser
 	if err != nil {
 		return InvitationResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: inviterOrg.ID,
+		ActorID:        invitedByUUID,
+		Action:         "partner.invite.created",
+		EntityType:     "partner_invitation",
+		EntityID:       invitation.ID,
+		After: map[string]any{
+			"partner_id": partnerUUID,
+			"email":      dto.Email,
+			"role_id":    roleUUID,
+			"expires_at": expiresAt,
+		},
+	})
 	// Invitation link via email (best-effort: never fail invite on mail error)
 	if s.mailer != nil {
 		if err := s.mailer.SendPartnerInviteEmail(ctx, dto.Email, partner.Name, token); err != nil {
@@ -217,7 +231,8 @@ func (s *inviteService) AcceptInvitation(ctx context.Context, dto AcceptInviteDt
 	// First accepted invitation onboards the vendor: pending -> active.
 	// Best-effort so a status write can never fail the accept itself.
 	// Suspended/inactive vendors are never auto-reactivated.
-	if partner, pErr := s.repo.GetPartnerById(ctx, invitation.PartnerID); pErr == nil {
+	partner, partnerErr := s.repo.GetPartnerById(ctx, invitation.PartnerID)
+	if partnerErr == nil {
 		if partner.Status.Valid && string(partner.Status.PartnerStatus) == "pending" {
 			if _, sErr := s.repo.UpdatePartnerStatus(ctx, repo.UpdatePartnerStatusParams{
 				ID: invitation.PartnerID,
@@ -261,6 +276,22 @@ func (s *inviteService) AcceptInvitation(ctx context.Context, dto AcceptInviteDt
 	if err != nil {
 		return nil, err
 	}
+
+	orgID := audit.PlatformOrganizationID
+	if partnerErr == nil {
+		orgID = partner.OrganizationID
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: orgID,
+		ActorID:        user.ID,
+		Action:         "partner.invite.accepted",
+		EntityType:     "user",
+		EntityID:       user.ID,
+		After: map[string]any{
+			"partner_id": invitation.PartnerID,
+			"email":      invitation.Email,
+		},
+	})
 
 	return &TokenResponse{
 		AccessToken:  tokens.AccessToken,

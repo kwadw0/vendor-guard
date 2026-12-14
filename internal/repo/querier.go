@@ -20,6 +20,7 @@ type Querier interface {
 	CountOrganizationMembersByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
 	CountPartnerInvitationsByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
 	CountUsersByRole(ctx context.Context, roleID uuid.UUID) (int64, error)
+	CreateAuditEvent(ctx context.Context, arg CreateAuditEventParams) (AuditEvent, error)
 	CreateEmailVerificationToken(ctx context.Context, arg CreateEmailVerificationTokenParams) (EmailVerificationToken, error)
 	// ============================================================
 	// FORMS
@@ -50,6 +51,10 @@ type Querier interface {
 	CreatePartners(ctx context.Context, arg CreatePartnersParams) (Partner, error)
 	CreatePasswordResetToken(ctx context.Context, arg CreatePasswordResetTokenParams) (PasswordResetToken, error)
 	// ============================================================
+	// REVIEW COMMENTS
+	// ============================================================
+	CreateReviewComment(ctx context.Context, arg CreateReviewCommentParams) (ReviewComment, error)
+	// ============================================================
 	// ROLES
 	// ============================================================
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
@@ -65,6 +70,7 @@ type Querier interface {
 	DeleteOrganizationMember(ctx context.Context, arg DeleteOrganizationMemberParams) error
 	DeletePartner(ctx context.Context, id uuid.UUID) error
 	DeletePasswordResetByToken(ctx context.Context, token string) error
+	DeleteReviewComment(ctx context.Context, id uuid.UUID) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) (Role, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) error
 	ExpirePendingPartnerInvitations(ctx context.Context, partnerID uuid.UUID) error
@@ -74,6 +80,7 @@ type Querier interface {
 	GetAllOrganizations(ctx context.Context) ([]Organization, error)
 	GetAssignmentsByFormID(ctx context.Context, arg GetAssignmentsByFormIDParams) ([]GetAssignmentsByFormIDRow, error)
 	GetAssignmentsByPartnerID(ctx context.Context, arg GetAssignmentsByPartnerIDParams) ([]GetAssignmentsByPartnerIDRow, error)
+	GetAuditChainHead(ctx context.Context, organizationID uuid.UUID) (AuditChainHead, error)
 	GetEmailVerificationByToken(ctx context.Context, token string) (EmailVerificationToken, error)
 	GetFormByID(ctx context.Context, id uuid.UUID) (Form, error)
 	// History/authorization lookups only: archived forms keep their submissions
@@ -85,11 +92,18 @@ type Querier interface {
 	GetFormSectionByID(ctx context.Context, id uuid.UUID) (FormSection, error)
 	GetFormSectionsByFormID(ctx context.Context, formID pgtype.UUID) ([]FormSection, error)
 	GetFormSubmissionByID(ctx context.Context, id uuid.UUID) (FormSubmission, error)
+	// Review path: lock the row before validating a state transition.
+	GetFormSubmissionForUpdate(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	GetFormSubmissionsByFormID(ctx context.Context, formID uuid.UUID) ([]FormSubmission, error)
 	GetFormSubmissionsByPartnerID(ctx context.Context, partnerID uuid.UUID) ([]FormSubmission, error)
 	GetFormTemplateByID(ctx context.Context, arg GetFormTemplateByIDParams) (FormTemplate, error)
 	GetFormsByOrg(ctx context.Context, organizationID uuid.UUID) ([]Form, error)
+	// Version chain lookup. Includes archived rows on purpose: the unique
+	// (form_id, partner_id, version) index covers them too.
+	GetLatestSubmissionForPair(ctx context.Context, arg GetLatestSubmissionForPairParams) (FormSubmission, error)
 	GetLiveAssignment(ctx context.Context, arg GetLiveAssignmentParams) (FormAssignment, error)
+	// Submit path: serialize concurrent submissions for the same assignment.
+	GetLiveAssignmentForUpdate(ctx context.Context, arg GetLiveAssignmentForUpdateParams) (FormAssignment, error)
 	GetOrganizationById(ctx context.Context, id uuid.UUID) (Organization, error)
 	// Membership table is the source of truth for tenant scoping.
 	GetOrganizationByUserID(ctx context.Context, dollar_1 uuid.UUID) (Organization, error)
@@ -104,6 +118,7 @@ type Querier interface {
 	GetPartnerInvitationsByPartner(ctx context.Context, partnerID uuid.UUID) ([]PartnerInvitation, error)
 	GetPartnersByOrg(ctx context.Context, organizationID uuid.UUID) ([]Partner, error)
 	GetPasswordResetByToken(ctx context.Context, token string) (PasswordResetToken, error)
+	GetReviewCommentByID(ctx context.Context, id uuid.UUID) (ReviewComment, error)
 	// Platform roles plus the caller's org roles only.
 	GetRoleByID(ctx context.Context, arg GetRoleByIDParams) (Role, error)
 	// Built-in platform role lookup (organization_id IS NULL).
@@ -115,18 +130,30 @@ type Querier interface {
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByRefreshToken(ctx context.Context, refreshToken pgtype.Text) (User, error)
+	ListAuditEvents(ctx context.Context, arg ListAuditEventsParams) ([]ListAuditEventsRow, error)
+	ListAuditEventsForVerify(ctx context.Context, organizationID uuid.UUID) ([]AuditEvent, error)
 	ListOrganizationMembersByOrg(ctx context.Context, organizationID uuid.UUID) ([]ListOrganizationMembersByOrgRow, error)
+	ListReviewComments(ctx context.Context, arg ListReviewCommentsParams) ([]ListReviewCommentsRow, error)
 	// Built-in roles plus the caller's org roles.
 	ListRoles(ctx context.Context, organizationID pgtype.UUID) ([]Role, error)
 	ListSubmissionsEnriched(ctx context.Context, arg ListSubmissionsEnrichedParams) ([]ListSubmissionsEnrichedRow, error)
 	ListUsersByOrg(ctx context.Context, organizationID uuid.UUID) ([]User, error)
+	// ============================================================
+	// AUDIT EVENTS
+	// ============================================================
+	// Upsert-and-lock: the DO UPDATE takes a row lock, serializing appends
+	// for this tenant without a read-then-insert race.
+	LockAuditChainHead(ctx context.Context, organizationID uuid.UUID) (LockAuditChainHeadRow, error)
+	MarkFormSubmissionInReview(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	MarkPasswordResetUsed(ctx context.Context, id uuid.UUID) (PasswordResetToken, error)
+	ReopenFormSubmission(ctx context.Context, id uuid.UUID) (FormSubmission, error)
 	ReviewFormSubmission(ctx context.Context, arg ReviewFormSubmissionParams) (FormSubmission, error)
 	RevokeAssignmentsByForm(ctx context.Context, formID uuid.UUID) error
 	RevokeAssignmentsByPartner(ctx context.Context, partnerID uuid.UUID) error
 	RevokeRefreshToken(ctx context.Context, id uuid.UUID) error
 	UnverifyUserEmail(ctx context.Context, id uuid.UUID) (User, error)
 	UpdateAssignmentStatus(ctx context.Context, arg UpdateAssignmentStatusParams) (FormAssignment, error)
+	UpdateAuditChainHead(ctx context.Context, arg UpdateAuditChainHeadParams) error
 	UpdateForm(ctx context.Context, arg UpdateFormParams) (Form, error)
 	UpdateFormField(ctx context.Context, arg UpdateFormFieldParams) (FormField, error)
 	UpdateFormSection(ctx context.Context, arg UpdateFormSectionParams) (FormSection, error)

@@ -21,6 +21,10 @@ type FormSubmissionHandler interface {
 	GetSubmissionsByPartnerID(w http.ResponseWriter, r *http.Request)
 	ListSubmissions(w http.ResponseWriter, r *http.Request)
 	ReviewSubmission(w http.ResponseWriter, r *http.Request)
+	ReopenSubmission(w http.ResponseWriter, r *http.Request)
+	CreateComment(w http.ResponseWriter, r *http.Request)
+	ListComments(w http.ResponseWriter, r *http.Request)
+	DeleteComment(w http.ResponseWriter, r *http.Request)
 }
 
 type formSubmissionHandler struct {
@@ -284,16 +288,165 @@ func (h *formSubmissionHandler) ReviewSubmission(w http.ResponseWriter, r *http.
 	}
 	submission, err := h.service.ReviewSubmission(r.Context(), id, dto, userID)
 	if err != nil {
-		if errors.Is(err, ErrAccessDenied) {
+		switch {
+		case errors.Is(err, ErrReviewForbidden):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "REVIEW_FORBIDDEN")
+		case errors.Is(err, ErrAccessDenied):
 			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
-			return
-		}
-		if errors.Is(err, ErrSubmissionNotFound) {
+		case errors.Is(err, ErrInvalidTransition):
+			utils.ErrorJSON(w, http.StatusConflict, err, "INVALID_STATE_TRANSITION")
+		case errors.Is(err, ErrSubmissionNotFound):
 			utils.ErrorJSON(w, http.StatusNotFound, err, "SUBMISSION_NOT_FOUND")
-			return
+		case errors.Is(err, ErrAssignmentRequired):
+			utils.ErrorJSON(w, http.StatusConflict, err, "ASSIGNMENT_REQUIRED")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		}
-		utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, "Submission reviewed successfully", submission)
+}
+
+// ReopenSubmission godoc
+//
+//	@Summary		Reopen a reviewed submission
+//	@Description	Returns an approved, rejected or revision_required submission to in_review so it can be reviewed again. Owner/admin/manager only.
+//	@Tags			form-submissions
+//	@Produce		json
+//	@Param			id	path		string			true	"Submission UUID"
+//	@Success		200	{object}	utils.SuccessResponse{data=FormSubmissionResponse}	"Submission reopened"
+//	@Failure		403	{object}	utils.ErrorResponse	"Reviewer permission required"
+//	@Failure		404	{object}	utils.ErrorResponse	"Submission not found"
+//	@Failure		409	{object}	utils.ErrorResponse	"Invalid state transition"
+//	@Security		BearerAuth
+//	@Router			/api/submissions/{id}/reopen [post]
+func (h *formSubmissionHandler) ReopenSubmission(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r)
+	id := chi.URLParam(r, "id")
+	submission, err := h.service.ReopenSubmission(r.Context(), id, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrReviewForbidden):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "REVIEW_FORBIDDEN")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrInvalidTransition):
+			utils.ErrorJSON(w, http.StatusConflict, err, "INVALID_STATE_TRANSITION")
+		case errors.Is(err, ErrSubmissionNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "SUBMISSION_NOT_FOUND")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
+		return
+	}
+	utils.WriteJSON(w, http.StatusOK, "Submission reopened", submission)
+}
+
+// CreateComment godoc
+//
+//	@Summary		Comment on a submission
+//	@Description	Adds a review comment, either submission-level or attached to one answer via field_key. Owner/admin/manager only.
+//	@Tags			form-submissions
+//	@Accept			json
+//	@Produce		json
+//	@Param			id		path		string					true	"Submission UUID"
+//	@Param			body	body		CreateReviewCommentDto	true	"Comment payload"
+//	@Success		201		{object}	utils.SuccessResponse{data=ReviewCommentResponse}	"Comment created"
+//	@Failure		400		{object}	utils.ErrorResponse	"Validation error or unknown field key"
+//	@Failure		403		{object}	utils.ErrorResponse	"Reviewer permission required"
+//	@Failure		404		{object}	utils.ErrorResponse	"Submission not found"
+//	@Security		BearerAuth
+//	@Router			/api/submissions/{id}/comments [post]
+func (h *formSubmissionHandler) CreateComment(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r)
+	id := chi.URLParam(r, "id")
+	var dto CreateReviewCommentDto
+	if err := utils.ReadJSON(w, r, &dto); err != nil {
+		utils.ErrorJSON(w, http.StatusBadRequest, err, "BAD_REQUEST")
+		return
+	}
+	if err := h.validator.Struct(dto); err != nil {
+		utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
+		return
+	}
+	comment, err := h.service.CreateComment(r.Context(), id, dto, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrReviewForbidden):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "REVIEW_FORBIDDEN")
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrCommentFieldNotFound):
+			utils.ErrorJSON(w, http.StatusBadRequest, err, "VALIDATION_ERROR")
+		case errors.Is(err, ErrSubmissionNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "SUBMISSION_NOT_FOUND")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
+		return
+	}
+	utils.WriteJSON(w, http.StatusCreated, "Comment created", comment)
+}
+
+// ListComments godoc
+//
+//	@Summary		List submission comments
+//	@Description	Org staff see internal notes; the owning vendor sees only shared comments.
+//	@Tags			form-submissions
+//	@Produce		json
+//	@Param			id	path		string	true	"Submission UUID"
+//	@Success		200	{object}	utils.SuccessResponse{data=[]ReviewCommentResponse}	"Comments retrieved"
+//	@Failure		403	{object}	utils.ErrorResponse	"Access denied"
+//	@Failure		404	{object}	utils.ErrorResponse	"Submission not found"
+//	@Security		BearerAuth
+//	@Router			/api/submissions/{id}/comments [get]
+func (h *formSubmissionHandler) ListComments(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r)
+	id := chi.URLParam(r, "id")
+	comments, err := h.service.ListComments(r.Context(), id, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrSubmissionNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "SUBMISSION_NOT_FOUND")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
+		return
+	}
+	utils.WriteJSON(w, http.StatusOK, "Comments retrieved", comments)
+}
+
+// DeleteComment godoc
+//
+//	@Summary		Delete a submission comment
+//	@Description	Deletes a comment. The author or an org admin only.
+//	@Tags			form-submissions
+//	@Produce		json
+//	@Param			id			path		string	true	"Submission UUID"
+//	@Param			commentId	path		string	true	"Comment UUID"
+//	@Success		200			{object}	utils.SuccessResponse	"Comment deleted"
+//	@Failure		403			{object}	utils.ErrorResponse	"Access denied"
+//	@Failure		404			{object}	utils.ErrorResponse	"Comment not found"
+//	@Security		BearerAuth
+//	@Router			/api/submissions/{id}/comments/{commentId} [delete]
+func (h *formSubmissionHandler) DeleteComment(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r)
+	id := chi.URLParam(r, "id")
+	commentID := chi.URLParam(r, "commentId")
+	if err := h.service.DeleteComment(r.Context(), id, commentID, userID); err != nil {
+		switch {
+		case errors.Is(err, ErrAccessDenied):
+			utils.ErrorJSON(w, http.StatusForbidden, err, "FORBIDDEN")
+		case errors.Is(err, ErrCommentNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "COMMENT_NOT_FOUND")
+		case errors.Is(err, ErrSubmissionNotFound):
+			utils.ErrorJSON(w, http.StatusNotFound, err, "SUBMISSION_NOT_FOUND")
+		default:
+			utils.ErrorJSON(w, http.StatusInternalServerError, err, "INTERNAL_ERROR")
+		}
+		return
+	}
+	utils.WriteJSON(w, http.StatusOK, "Comment deleted", nil)
 }

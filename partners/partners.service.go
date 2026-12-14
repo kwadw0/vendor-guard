@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -60,6 +61,14 @@ func (s *partnerService) CreatePartner(
 		return PartnerResponse{}, err
 	}
 
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        id,
+		Action:         "partner.created",
+		EntityType:     "partner",
+		EntityID:       partner.ID,
+		After:          partner,
+	})
 	return mapPartnerToResponse(partner), nil
 }
 
@@ -186,8 +195,9 @@ func (s *partnerService) UpdatePartner(
 		}
 	}
 
+	before := partner
 	partner, err = s.repo.UpdatePartner(ctx, repo.UpdatePartnerParams{
-		ID: partnerUUID,
+		ID:    partnerUUID,
 		Name:  dto.Name,
 		Email: dto.Email,
 		Phone: pgtype.Text{
@@ -199,6 +209,15 @@ func (s *partnerService) UpdatePartner(
 	if err != nil {
 		return PartnerResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        id,
+		Action:         "partner.updated",
+		EntityType:     "partner",
+		EntityID:       partnerUUID,
+		Before:         before,
+		After:          partner,
+	})
 	return mapPartnerToResponse(partner), nil
 }
 
@@ -238,7 +257,18 @@ func (s *partnerService) DeletePartner(ctx context.Context, id, userID string) e
 	if err := s.repo.ExpirePendingPartnerInvitations(ctx, partnerUUID); err != nil {
 		return err
 	}
-	return s.repo.DeactivatePartnerUsers(ctx, partnerUUID)
+	if err := s.repo.DeactivatePartnerUsers(ctx, partnerUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "partner.archived",
+		EntityType:     "partner",
+		EntityID:       partnerUUID,
+		Before:         partner,
+	})
+	return nil
 }
 
 func mapPartnerToResponse(p repo.Partner) PartnerResponse {

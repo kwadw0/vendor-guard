@@ -15,10 +15,11 @@ import (
 )
 
 var (
-	ErrNotMember     = errors.New("access denied: not an organization member")
-	ErrAdminRequired = errors.New("access denied: requires owner or admin role")
-	ErrOwnerRequired = errors.New("access denied: requires owner role")
-	ErrInvalidRole   = errors.New("role does not belong to this organization")
+	ErrNotMember        = errors.New("access denied: not an organization member")
+	ErrAdminRequired    = errors.New("access denied: requires owner or admin role")
+	ErrOwnerRequired    = errors.New("access denied: requires owner role")
+	ErrReviewerRequired = errors.New("access denied: requires reviewer role")
+	ErrInvalidRole      = errors.New("role does not belong to this organization")
 )
 
 // reservedRoleNames cannot be used by custom org roles: authorization checks
@@ -50,6 +51,17 @@ func (m Membership) IsAdmin() bool {
 
 func (m Membership) IsOwner() bool {
 	return m.RoleName == "owner"
+}
+
+// IsReviewer reports whether the member may act on submissions: owners,
+// admins and managers review; members and viewers stay read-only.
+func (m Membership) IsReviewer() bool {
+	switch m.RoleName {
+	case "owner", "admin", "manager":
+		return true
+	default:
+		return false
+	}
 }
 
 // GetMembership returns the caller's organization membership or ErrNotMember.
@@ -89,6 +101,19 @@ func RequireAdmin(ctx context.Context, q *repo.Queries, userID string) (Membersh
 	}
 	if !m.IsAdmin() {
 		return Membership{}, ErrAdminRequired
+	}
+	return m, nil
+}
+
+// RequireReviewer returns the caller's membership when they may review
+// submissions (owner, admin or manager).
+func RequireReviewer(ctx context.Context, q *repo.Queries, userID string) (Membership, error) {
+	m, err := GetMembership(ctx, q, userID)
+	if err != nil {
+		return Membership{}, err
+	}
+	if !m.IsReviewer() {
+		return Membership{}, ErrReviewerRequired
 	}
 	return m, nil
 }

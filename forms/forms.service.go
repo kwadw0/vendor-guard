@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"preuvio/internal/audit"
 	"preuvio/internal/repo"
 
 	"github.com/google/uuid"
@@ -63,6 +64,14 @@ func (s *formService) CreateForm(ctx context.Context, dto CreateFormDto, userID 
 	if err != nil {
 		return FormResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "form.created",
+		EntityType:     "form",
+		EntityID:       form.ID,
+		After:          form,
+	})
 	return mapFormToResponse(form), nil
 }
 
@@ -171,7 +180,7 @@ func (s *formService) UpdateForm(ctx context.Context, id string, dto UpdateFormD
 	}
 
 	updated, err := s.repo.UpdateForm(ctx, repo.UpdateFormParams{
-		ID: formUUID,
+		ID:    formUUID,
 		Title: dto.Title,
 		Description: pgtype.Text{
 			String: dto.Description,
@@ -183,6 +192,15 @@ func (s *formService) UpdateForm(ctx context.Context, id string, dto UpdateFormD
 	if err != nil {
 		return FormResponse{}, err
 	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: org.ID,
+		ActorID:        userUUID,
+		Action:         "form.updated",
+		EntityType:     "form",
+		EntityID:       formUUID,
+		Before:         form,
+		After:          updated,
+	})
 	return mapFormToResponse(updated), nil
 }
 
@@ -215,7 +233,18 @@ func (s *formService) DeleteForm(ctx context.Context, id string, userID string) 
 	if err := s.repo.DeleteForm(ctx, formUUID); err != nil {
 		return err
 	}
-	return s.repo.RevokeAssignmentsByForm(ctx, formUUID)
+	if err := s.repo.RevokeAssignmentsByForm(ctx, formUUID); err != nil {
+		return err
+	}
+	audit.Try(ctx, audit.Event{
+		OrganizationID: form.OrganizationID,
+		ActorID:        userUUID,
+		Action:         "form.archived",
+		EntityType:     "form",
+		EntityID:       formUUID,
+		Before:         form,
+	})
+	return nil
 }
 
 func (s *formService) GetFormDetail(ctx context.Context, id string, userID string) (FormDetailResponse, error) {
